@@ -1,0 +1,27 @@
+[project]
+name = "ep-studio"
+version = "0.1.0"
+description = "SUSE EP Studio - engine and CLI to deploy and destroy harvester-cloud labs with isolated, encrypted Terraform workdirs"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=43",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[project.scripts]
+studio = "ep_studio.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

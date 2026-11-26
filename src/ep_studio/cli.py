@@ -1,0 +1,211 @@
+"""`studio` command line: a thin layer over the Engine (the web UI will be another one)."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import sys
+from pathlib import Path
+
+from . import crypto
+from .config import load_settings
+from .engine import Engine, StudioError
+from .source import SourceError
+
+MASK = "********"
+
+
+def _print_line(line: str) -> None:
+    print(line, flush=True)
+
+
+def _engine() -> Engine:
+    settings = load_settings()
+    if not settings.db_path.exists():
+        raise StudioError("Studio not initialised: run 'studio init' first")
+    engine = Engine(settings)
+    for msg in engine.recover():  # self-heal after a crash before doing anything else
+        print(f"[recover] {msg}", file=sys.stderr)
+    return engine
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    created = Engine.init_home(settings)
+    print(f"Studio home: {settings.home}")
+    if created:
+        print(f"Master key created at {settings.master_key_file} (mode 0600). Back it up: without it nothing can be decrypted.")
+    else:
+        print("Master key already present, left untouched.")
+    return 0
+
+
+def cmd_creds_set(args: argparse.Namespace) -> int:
+    engine = _engine()
+    print("AWS credentials (stored encrypted, never printed).")
+    access_key_id = input("AWS access key id: ").strip()
+    secret = getpass.getpass("AWS secret access key: ").strip()
+    token = getpass.getpass("AWS session token (optional, Enter to skip): ").strip() or None
+    engine.set_aws_credentials(access_key_id, secret, token)
+    print("Saved.")
+    return 0
+
+
+def cmd_creds_status(args: argparse.Namespace) -> int:
+    info = _engine().aws_credentials_info()
+    print(f"AWS credentials: configured (updated {info['updated_at']})" if info else "AWS credentials: not configured")
+    return 0
+
+
+def cmd_deploy(args: argparse.Namespace) -> int:
+    engine = _engine()
+    tfvars = Path(args.tfvars).read_text()
+    dep_id = engine.create_deployment(tfvars, name=args.name)
+    print(f"Deployment {dep_id} created, running terraform apply...")
+    status = engine.apply(dep_id, on_line=_print_line)
+    return _report(engine, dep_id, status)
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    engine = _engine()
+    status = engine.apply(args.id, on_line=_print_line)
+    return _report(engine, args.id, status)
+
+
+def cmd_destroy(args: argparse.Namespace) -> int:
+    engine = _engine()
+    dep = engine.get(args.id)
+    if not args.yes:
+        answer = input(f"Destroy {dep['id']} ({dep['name']}, prefix={dep['prefix']}, region={dep['region']})? Type the id to confirm: ")
+        if answer.strip() != dep["id"]:
+            print("Aborted.")
+            return 1
+    status = engine.destroy(args.id, on_line=_print_line)
+    return _report(engine, args.id, status)
+
+
+def _report(engine: Engine, dep_id: str, status: str) -> int:
+    dep = engine.get(dep_id)
+    print(f"\nDeployment {dep_id}: {status}")
+    if dep["last_error"]:
+        print(f"Error: {dep['last_error']}")
+    if status == "active":
+        print(f"Run 'studio show {dep_id}' for URLs and 'studio kubeconfig {dep_id} -o FILE' for the kubeconfig.")
+    elif status in ("failed", "destroy_failed"):
+        print(f"The workdir was saved: check 'studio logs {dep_id}', then retry.")
+    return 0 if status in ("active", "destroyed") else 1
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    rows = _engine().list(include_destroyed=args.all)
+    if not rows:
+        print("No deployments.")
+        return 0
+    print(f"{'ID':<12} {'NAME':<20} {'STATUS':<15} {'REGION':<12} {'CREATED':<25}")
+    for r in rows:
+        print(f"{r['id']:<12} {r['name'][:20]:<20} {r['status']:<15} {(r['region'] or '-'):<12} {r['created_at']:<25}")
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    engine = _engine()
+    dep = engine.get(args.id)
+    for key in ("id", "name", "status", "prefix", "region", "source_ref", "source_commit", "created_at", "updated_at", "last_error"):
+        print(f"{key:<14} {dep[key] if dep[key] is not None else '-'}")
+    outputs = engine.outputs(args.id)
+    if outputs:
+        print("\nOutputs:")
+        for name, out in outputs.items():
+            value = MASK if out.get("sensitive") else out.get("value")
+            print(f"  {name:<28} {value}")
+    print("\nRuns:")
+    for run in engine.runs(args.id):
+        print(f"  #{run['id']:<4} {run['action']:<8} {run['status']:<10} {run['started_at']} -> {run['finished_at'] or '...'}")
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    sys.stdout.write(_engine().log(args.id, args.run))
+    return 0
+
+
+def cmd_kubeconfig(args: argparse.Namespace) -> int:
+    data = _engine().kubeconfig(args.id)
+    out = Path(args.output).expanduser()
+    if out.exists() and not args.force:
+        raise StudioError(f"{out} exists, use --force to overwrite")
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    print(f"Kubeconfig written to {out} (mode 0600). Use: export KUBECONFIG={out}")
+    return 0
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    _engine()  # recovery runs automatically when the engine is built
+    print("Recovery check done.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="studio", description="SUSE EP Studio - harvester-cloud labs on AWS")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("init", help="create the Studio home, master key and database").set_defaults(func=cmd_init)
+
+    creds = sub.add_parser("creds", help="manage your AWS credentials").add_subparsers(dest="creds_cmd", required=True)
+    creds.add_parser("set", help="store AWS credentials (prompted, encrypted)").set_defaults(func=cmd_creds_set)
+    creds.add_parser("status", help="show whether credentials are configured").set_defaults(func=cmd_creds_status)
+
+    d = sub.add_parser("deploy", help="create a deployment from a tfvars file and apply it")
+    d.add_argument("--tfvars", required=True, help="path to a harvester-cloud projects/aws terraform.tfvars")
+    d.add_argument("--name", help="friendly name (default: the tfvars prefix)")
+    d.set_defaults(func=cmd_deploy)
+
+    a = sub.add_parser("apply", help="re-run terraform apply on an existing deployment (e.g. after a failure)")
+    a.add_argument("id")
+    a.set_defaults(func=cmd_apply)
+
+    x = sub.add_parser("destroy", help="terraform destroy using the saved workdir")
+    x.add_argument("id")
+    x.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    x.set_defaults(func=cmd_destroy)
+
+    ls = sub.add_parser("list", help="list your deployments")
+    ls.add_argument("--all", action="store_true", help="include destroyed deployments")
+    ls.set_defaults(func=cmd_list)
+
+    s = sub.add_parser("show", help="status, outputs and runs of a deployment")
+    s.add_argument("id")
+    s.set_defaults(func=cmd_show)
+
+    lg = sub.add_parser("logs", help="print the log of a run (default: latest)")
+    lg.add_argument("id")
+    lg.add_argument("--run", type=int, help="run number (see 'studio show')")
+    lg.set_defaults(func=cmd_logs)
+
+    k = sub.add_parser("kubeconfig", help="write the Harvester kubeconfig to a file")
+    k.add_argument("id")
+    k.add_argument("-o", "--output", required=True)
+    k.add_argument("--force", action="store_true")
+    k.set_defaults(func=cmd_kubeconfig)
+
+    sub.add_parser("recover", help="save workdirs left by a crash and release stale locks").set_defaults(func=cmd_recover)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (StudioError, crypto.CryptoError, SourceError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nInterrupted. The workdir has been saved; check 'studio list'.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

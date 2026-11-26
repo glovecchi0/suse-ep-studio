@@ -1,0 +1,424 @@
+"""The Studio engine: the logic the CLI (and later the web UI) calls.
+
+Lifecycle of one Terraform operation (apply or destroy):
+
+1. Take the per-deployment lock in the DB (one operation at a time).
+2. Build a plaintext workdir under runs/<id>/:
+   - first apply: fresh copy of harvester-cloud + the user's tfvars;
+   - later operations: decrypt and extract the archive saved last time.
+3. Run Terraform with the user's AWS credentials, streaming logs.
+4. Whatever happens (success, failure, Ctrl-C): tar + encrypt the whole workdir
+   (state, ssh keys, kubeconfig, generated scripts) and store it, then delete
+   the plaintext workdir. If saving fails the workdir is kept for `recover`.
+   Exception: after a successful destroy the archive is deleted instead.
+5. Encrypt and store the log, update status, release the lock.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import tarfile
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TextIO
+
+from . import crypto
+from .config import Settings
+from .db import LOCAL_USER_ID, Database
+from .runner import LineCallback, build_env, run_terraform, terraform_output_json
+from .source import prepare_source
+from .storage import LocalStorage, Storage
+
+PROVIDER = "aws"
+
+
+class StudioError(Exception):
+    pass
+
+
+@dataclass
+class _Session:
+    """Mutable state of one running operation, filled in by apply/destroy."""
+
+    workdir: Path
+    log_path: Path
+    run_id: int
+    log: TextIO | None = None
+    status: str = "failed"  # deployment status to set at the end
+    error: str | None = None
+    discard_workdir: bool = False  # True only after a successful destroy
+    extra_updates: dict = field(default_factory=dict)
+
+
+def parse_tfvars(text: str) -> tuple[str | None, str | None]:
+    """Extract prefix and region, and reject settings that would break workdir persistence."""
+    for var in ("ssh_private_key_path", "ssh_public_key_path"):
+        match = re.search(rf'^\s*{var}\s*=\s*(\S+)', text, re.MULTILINE)
+        if match and match.group(1) != "null":
+            raise StudioError(
+                f"{var} must be null: the Studio lets Terraform generate the SSH key inside the workdir, "
+                "so it is saved (encrypted) with the deployment"
+            )
+    prefix = re.search(r'^\s*prefix\s*=\s*"([^"]*)"', text, re.MULTILINE)
+    region = re.search(r'^\s*region\s*=\s*"([^"]*)"', text, re.MULTILINE)
+    return (prefix.group(1) if prefix else None, region.group(1) if region else None)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+class Engine:
+    def __init__(self, settings: Settings, user_id: str = LOCAL_USER_ID, storage: Storage | None = None) -> None:
+        self.settings = settings
+        self.user_id = user_id
+        self.db = Database(settings.db_path)
+        self.db.init_schema()
+        self.storage = storage or LocalStorage(settings.storage_dir)
+        self._master_key: bytes | None = None
+
+    # --- setup -------------------------------------------------------------
+
+    @staticmethod
+    def init_home(settings: Settings) -> bool:
+        """Create the home folder (0700), the master key and the DB. Returns True if the key was created."""
+        settings.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(settings.home, 0o700)
+        created = crypto.init_master_key(settings.master_key_file)
+        Database(settings.db_path).init_schema()
+        return created
+
+    @property
+    def master_key(self) -> bytes:
+        if self._master_key is None:
+            self._master_key = crypto.load_master_key(self.settings.master_key_file)
+        return self._master_key
+
+    def close(self) -> None:
+        self.db.close()
+
+    # --- credentials -------------------------------------------------------
+
+    def set_aws_credentials(self, access_key_id: str, secret_access_key: str, session_token: str | None = None) -> None:
+        if not access_key_id or not secret_access_key:
+            raise StudioError("access key id and secret access key are required")
+        payload = {"AWS_ACCESS_KEY_ID": access_key_id, "AWS_SECRET_ACCESS_KEY": secret_access_key}
+        if session_token:
+            payload["AWS_SESSION_TOKEN"] = session_token
+        blob = crypto.encrypt(self.master_key, json.dumps(payload).encode(), f"credentials:{self.user_id}:{PROVIDER}")
+        self.db.set_credentials(self.user_id, PROVIDER, blob)
+
+    def aws_credentials_info(self) -> sqlite3.Row | None:
+        """Metadata only (when they were set), never the values."""
+        return self.db.get_credentials(self.user_id, PROVIDER)
+
+    def _aws_env(self) -> dict[str, str]:
+        row = self.db.get_credentials(self.user_id, PROVIDER)
+        if row is None:
+            raise StudioError("no AWS credentials configured: run 'studio creds set'")
+        plain = crypto.decrypt(self.master_key, row["ciphertext"], f"credentials:{self.user_id}:{PROVIDER}")
+        return json.loads(plain)
+
+    # --- helpers -----------------------------------------------------------
+
+    def _get(self, deployment_id: str) -> sqlite3.Row:
+        dep = self.db.get_deployment(deployment_id, self.user_id)
+        if dep is None:
+            raise StudioError(f"deployment {deployment_id} not found")
+        return dep
+
+    def _dek(self, dep: sqlite3.Row) -> bytes:
+        return crypto.decrypt(self.master_key, dep["wrapped_dek"], f"dek:{dep['id']}")
+
+    def _blob_prefix(self, dep: sqlite3.Row) -> str:
+        return f"{dep['user_id']}/{dep['id']}"
+
+    def _workdir(self, deployment_id: str) -> Path:
+        return self.settings.runs_dir / deployment_id
+
+    def _project_dir(self, workdir: Path) -> Path:
+        return workdir / self.settings.project_subdir
+
+    def _archive_workdir(self, dep: sqlite3.Row, workdir: Path) -> None:
+        """tar.gz the workdir (minus the .terraform provider cache), encrypt it, store it."""
+
+        def skip_provider_cache(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            return None if ".terraform" in Path(info.name).parts else info
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            tar.add(workdir, arcname=".", filter=skip_provider_cache)
+        key = f"{self._blob_prefix(dep)}/workdir.tar.gz.enc"
+        self.storage.put(key, crypto.encrypt(self._dek(dep), buf.getvalue(), f"workdir:{dep['id']}"))
+        self.db.update_deployment(dep["id"], archive_key=key)
+
+    def _read_archive(self, dep: sqlite3.Row) -> tarfile.TarFile:
+        if not dep["archive_key"]:
+            raise StudioError(f"deployment {dep['id']} has no saved workdir")
+        data = crypto.decrypt(self._dek(dep), self.storage.get(dep["archive_key"]), f"workdir:{dep['id']}")
+        return tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+
+    def _restore_workdir(self, dep: sqlite3.Row, workdir: Path) -> None:
+        with self._read_archive(dep) as tar:
+            tar.extractall(workdir, filter="data")
+
+    @contextmanager
+    def _session(self, dep: sqlite3.Row, action: str) -> Iterator[_Session]:
+        """Lock, run record, log file and the save-the-workdir-no-matter-what guarantee."""
+        if not self.db.try_lock(dep["id"], os.getpid()):
+            raise StudioError(f"deployment {dep['id']} is busy (another operation is running)")
+        workdir = self._workdir(dep["id"])
+        if workdir.exists():
+            self.db.unlock(dep["id"])
+            raise StudioError(f"leftover workdir {workdir}: run 'studio recover' first")
+
+        run_id = self.db.start_run(dep["id"], action)
+        self.settings.live_logs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_path = self.settings.live_logs_dir / f"{dep['id']}-{run_id}.log"
+        sess = _Session(workdir=workdir, log_path=log_path, run_id=run_id)
+        try:
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as log:
+                sess.log = log
+                yield sess
+        except BaseException as exc:  # includes Ctrl-C: we still want to save state below
+            sess.error = "interrupted by user" if isinstance(exc, KeyboardInterrupt) else str(exc)
+            raise
+        finally:
+            self._finish_session(dep, sess)
+
+    def _finish_session(self, dep: sqlite3.Row, sess: _Session) -> None:
+        updates: dict = {"status": sess.status, "last_error": sess.error, **sess.extra_updates}
+
+        # 1. Save (or discard) the workdir.
+        if sess.workdir.exists():
+            if sess.discard_workdir:
+                if dep["archive_key"]:
+                    self.storage.delete(dep["archive_key"])
+                self.storage.delete(f"{self._blob_prefix(dep)}/terraform.tfvars.enc")
+                updates["archive_key"] = None
+                shutil.rmtree(sess.workdir)
+            else:
+                try:
+                    self._archive_workdir(dep, sess.workdir)
+                    shutil.rmtree(sess.workdir)
+                except Exception as exc:  # keep the plaintext workdir: it is the only copy of the state
+                    updates["status"] = "interrupted"
+                    updates["last_error"] = f"could not save workdir ({exc}); kept at {sess.workdir}, run 'studio recover'"
+
+        # 2. Encrypt and store the log.
+        log_key = None
+        if sess.log_path.exists():
+            log_key = f"{self._blob_prefix(dep)}/logs/{sess.run_id}.log.enc"
+            data = sess.log_path.read_bytes()
+            self.storage.put(log_key, crypto.encrypt(self._dek(dep), data, f"log:{dep['id']}:{sess.run_id}"))
+            sess.log_path.unlink()
+
+        # 3. Record the result and release the lock.
+        succeeded = sess.error is None and updates["status"] in ("active", "destroyed")
+        self.db.finish_run(sess.run_id, "succeeded" if succeeded else "failed", log_key)
+        self.db.update_deployment(dep["id"], **updates)
+        self.db.unlock(dep["id"])
+
+    # --- public operations -------------------------------------------------
+
+    def create_deployment(self, tfvars_text: str, name: str | None = None) -> str:
+        """Register a new deployment (no cloud resources yet). Returns its id."""
+        self._aws_env()  # fail early if credentials are missing
+        prefix, region = parse_tfvars(tfvars_text)
+        clash = self.db.find_live_by_prefix(self.user_id, prefix, region)
+        if clash is not None:
+            raise StudioError(
+                f"deployment {clash['id']} already uses prefix {prefix!r} in region {region!r}: "
+                "AWS resource names would collide, change 'prefix' in the tfvars"
+            )
+        deployment_id = f"hc-{uuid.uuid4().hex[:8]}"
+        wrapped = crypto.encrypt(self.master_key, crypto.generate_key(), f"dek:{deployment_id}")
+        self.db.insert_deployment(
+            id=deployment_id,
+            user_id=self.user_id,
+            name=name or prefix or deployment_id,
+            provider=PROVIDER,
+            prefix=prefix,
+            region=region,
+            status="pending",
+            source_ref=self.settings.source_ref,
+            wrapped_dek=wrapped,
+        )
+        dep = self._get(deployment_id)
+        self.storage.put(
+            f"{self._blob_prefix(dep)}/terraform.tfvars.enc",
+            crypto.encrypt(self._dek(dep), tfvars_text.encode(), f"tfvars:{deployment_id}"),
+        )
+        return deployment_id
+
+    def apply(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
+        """terraform init + apply. Works for a new deployment and to retry a failed one. Returns the final status."""
+        dep = self._get(deployment_id)
+        if dep["status"] in ("destroyed", "destroying"):
+            raise StudioError(f"deployment {deployment_id} is {dep['status']}")
+        env = build_env(self.settings, self._aws_env())
+
+        with self._session(dep, "apply") as sess:
+            self.db.update_deployment(deployment_id, status="applying", last_error=None)
+            if dep["archive_key"]:
+                self._restore_workdir(dep, sess.workdir)
+            else:
+                commit = prepare_source(self.settings, sess.workdir)
+                self.db.update_deployment(deployment_id, source_commit=commit)
+
+            project = self._project_dir(sess.workdir)
+            if not project.is_dir():
+                raise StudioError(f"{self.settings.project_subdir} not found in the source")
+            tfvars = crypto.decrypt(
+                self._dek(dep), self.storage.get(f"{self._blob_prefix(dep)}/terraform.tfvars.enc"), f"tfvars:{deployment_id}"
+            )
+            _write_private(project / "terraform.tfvars", tfvars)
+
+            assert sess.log is not None
+            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+            if rc == 0:
+                rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
+            if rc != 0:
+                sess.error = f"terraform exited with code {rc}"
+                return "failed"
+
+            outputs = terraform_output_json(self.settings, project, env)
+            sess.extra_updates["outputs"] = crypto.encrypt(
+                self._dek(dep), json.dumps(outputs).encode(), f"outputs:{deployment_id}"
+            )
+            sess.status = "active"
+            return "active"
+
+    def destroy(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
+        """terraform destroy using the saved workdir. On success the archive is deleted. Returns the final status."""
+        dep = self._get(deployment_id)
+        if dep["status"] == "destroyed":
+            raise StudioError(f"deployment {deployment_id} is already destroyed")
+        if not dep["archive_key"]:
+            # Never applied: nothing exists in the cloud.
+            self.storage.delete(f"{self._blob_prefix(dep)}/terraform.tfvars.enc")
+            self.db.update_deployment(deployment_id, status="destroyed")
+            return "destroyed"
+        env = build_env(self.settings, self._aws_env())
+
+        with self._session(dep, "destroy") as sess:
+            sess.status = "destroy_failed"
+            self.db.update_deployment(deployment_id, status="destroying", last_error=None)
+            self._restore_workdir(dep, sess.workdir)
+            project = self._project_dir(sess.workdir)
+
+            assert sess.log is not None
+            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+            if rc == 0:
+                rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
+            if rc != 0:
+                sess.error = f"terraform exited with code {rc}"
+                return "destroy_failed"
+
+            sess.status = "destroyed"
+            sess.discard_workdir = True
+            sess.extra_updates["outputs"] = None
+            return "destroyed"
+
+    def recover(self) -> list[str]:
+        """Save workdirs left behind by a crashed/killed process and release stale locks.
+
+        Recovery is an admin operation, so it looks at all users' deployments.
+        Returns a human-readable list of what was done.
+        """
+        actions: list[str] = []
+        for dep in self.db.locked_deployments():
+            if dep["lock_pid"] != os.getpid() and _pid_alive(dep["lock_pid"]):
+                continue
+            workdir = self._workdir(dep["id"])
+            if workdir.exists():
+                self._archive_workdir(dep, workdir)
+                shutil.rmtree(workdir)
+                actions.append(f"{dep['id']}: saved leftover workdir")
+            self.db.update_deployment(
+                dep["id"], status="interrupted", last_error="process died during a Terraform operation"
+            )
+            self.db.unlock(dep["id"])
+            actions.append(f"{dep['id']}: released stale lock, status set to 'interrupted'")
+
+        if self.settings.runs_dir.exists():
+            for workdir in self.settings.runs_dir.iterdir():
+                dep = self.db.conn.execute(
+                    "SELECT * FROM deployments WHERE id = ? AND lock_pid IS NULL", (workdir.name,)
+                ).fetchone()
+                if dep is None:
+                    continue
+                self._archive_workdir(dep, workdir)
+                shutil.rmtree(workdir)
+                if dep["status"] in ("applying", "destroying"):
+                    self.db.update_deployment(dep["id"], status="interrupted")
+                actions.append(f"{dep['id']}: saved leftover workdir")
+        return actions
+
+    # --- read-only views ---------------------------------------------------
+
+    def list(self, include_destroyed: bool = False) -> list[sqlite3.Row]:
+        return self.db.list_deployments(self.user_id, include_destroyed)
+
+    def get(self, deployment_id: str) -> sqlite3.Row:
+        return self._get(deployment_id)
+
+    def outputs(self, deployment_id: str) -> dict:
+        dep = self._get(deployment_id)
+        if not dep["outputs"]:
+            return {}
+        return json.loads(crypto.decrypt(self._dek(dep), dep["outputs"], f"outputs:{deployment_id}"))
+
+    def runs(self, deployment_id: str) -> list[sqlite3.Row]:
+        self._get(deployment_id)
+        return self.db.list_runs(deployment_id)
+
+    def log(self, deployment_id: str, run_id: int | None = None) -> str:
+        """Log of a run (default: the latest). Readable live while the run is in progress."""
+        dep = self._get(deployment_id)
+        runs = self.db.list_runs(deployment_id)
+        if not runs:
+            raise StudioError(f"deployment {deployment_id} has no runs yet")
+        run = next((r for r in runs if r["id"] == run_id), None) if run_id is not None else runs[-1]
+        if run is None:
+            raise StudioError(f"run {run_id} not found for deployment {deployment_id}")
+        live = self.settings.live_logs_dir / f"{deployment_id}-{run['id']}.log"
+        if run["status"] == "running" and live.exists():
+            return live.read_text()
+        if not run["log_key"]:
+            return ""
+        blob = self.storage.get(run["log_key"])
+        return crypto.decrypt(self._dek(dep), blob, f"log:{deployment_id}:{run['id']}").decode()
+
+    def kubeconfig(self, deployment_id: str) -> bytes:
+        """The Harvester kubeconfig generated by harvester-cloud, read from the encrypted archive."""
+        dep = self._get(deployment_id)
+        with self._read_archive(dep) as tar:
+            for member in tar.getmembers():
+                if member.isfile() and member.name.endswith("_kube_config.yml"):
+                    fh = tar.extractfile(member)
+                    assert fh is not None
+                    return fh.read()
+        raise StudioError(f"no kubeconfig found for deployment {deployment_id} (did the apply complete?)")

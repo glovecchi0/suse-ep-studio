@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# Local Studio data (never commit: contains encrypted archives and the master key)
+.ep-studio/
+
+# Terraform
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!examples/*.tfvars.example
+
+# Secrets
+*.pem
+*.key
+.env
