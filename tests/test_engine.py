@@ -131,6 +131,13 @@ def test_same_prefix_and_region_is_rejected(engine, tfvars):
     engine.create_deployment(tfvars("lab2"))
 
 
+def test_temporary_credentials_require_session_token(settings):
+    e = Engine(settings)
+    with pytest.raises(StudioError, match="session token"):
+        e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret")
+    e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret", "token")
+
+
 def test_missing_credentials(settings, tfvars):
     e = Engine(settings)
     with pytest.raises(StudioError, match="no AWS credentials"):

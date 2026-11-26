@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import tarfile
 import uuid
 from collections.abc import Iterator
@@ -123,11 +124,40 @@ class Engine:
     def set_aws_credentials(self, access_key_id: str, secret_access_key: str, session_token: str | None = None) -> None:
         if not access_key_id or not secret_access_key:
             raise StudioError("access key id and secret access key are required")
+        if access_key_id.startswith("ASIA") and not session_token:
+            # ASIA* = temporary STS credentials: AWS rejects them without the session token.
+            raise StudioError("temporary credentials (access key id starting with ASIA) require the session token")
         payload = {"AWS_ACCESS_KEY_ID": access_key_id, "AWS_SECRET_ACCESS_KEY": secret_access_key}
         if session_token:
             payload["AWS_SESSION_TOKEN"] = session_token
         blob = crypto.encrypt(self.master_key, json.dumps(payload).encode(), f"credentials:{self.user_id}:{PROVIDER}")
         self.db.set_credentials(self.user_id, PROVIDER, blob)
+
+    @staticmethod
+    def verify_aws_credentials(
+        access_key_id: str, secret_access_key: str, session_token: str | None = None
+    ) -> tuple[bool, str]:
+        """Ask AWS who these credentials belong to (sts get-caller-identity), if the aws CLI is installed.
+
+        Returns (ok, message). ok is True also when the check cannot run (no aws CLI).
+        """
+        aws = shutil.which("aws")
+        if aws is None:
+            return True, "aws CLI not found: credentials saved without verification"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+        env.update({"AWS_ACCESS_KEY_ID": access_key_id, "AWS_SECRET_ACCESS_KEY": secret_access_key})
+        if session_token:
+            env["AWS_SESSION_TOKEN"] = session_token
+        try:
+            result = subprocess.run(
+                [aws, "sts", "get-caller-identity", "--query", "Arn", "--output", "text"],
+                env=env, capture_output=True, text=True, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "timeout while contacting AWS STS"
+        if result.returncode != 0:
+            return False, result.stderr.strip() or "AWS rejected the credentials"
+        return True, f"verified: {result.stdout.strip()}"
 
     def aws_credentials_info(self) -> sqlite3.Row | None:
         """Metadata only (when they were set), never the values."""

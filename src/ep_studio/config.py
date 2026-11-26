@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_SOURCE = "https://github.com/rancher/harvester-cloud.git"
+# Always deploy the latest harvester-cloud main. The exact commit used is recorded per deployment.
+SOURCE_REF = "main"
 
 
 @dataclass(frozen=True)
@@ -15,10 +17,10 @@ class Settings:
     home: Path
     # Terraform executable; tests point this at a fake script.
     terraform_bin: str
-    # harvester-cloud source: a git URL or a local checkout path.
+    # harvester-cloud source: the GitHub repo (default) or, for tests only, a local folder.
     source: str
-    # Branch, tag or commit of the source to deploy.
-    source_ref: str
+    # Branch of the source to deploy: always main for now.
+    source_ref: str = SOURCE_REF
     # Terraform project inside the source, relative to its root.
     project_subdir: str = "projects/aws"
 
@@ -62,5 +64,4 @@ def load_settings() -> Settings:
         home=home,
         terraform_bin=os.environ.get("EP_STUDIO_TERRAFORM_BIN", "terraform"),
         source=os.environ.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
-        source_ref=os.environ.get("EP_STUDIO_SOURCE_REF", "main"),
     )

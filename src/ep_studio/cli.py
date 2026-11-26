@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import getpass
 import os
 import sys
@@ -41,14 +42,47 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _creds_from_profile(profile: str) -> tuple[str, str, str | None]:
+    """Read static/temporary keys of a profile from ~/.aws/credentials (no aws CLI needed)."""
+    path = Path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials")).expanduser()
+    parser = configparser.ConfigParser()
+    if not parser.read(path) or profile not in parser:
+        raise StudioError(f"profile {profile!r} not found in {path}")
+    section = parser[profile]
+    return (
+        section.get("aws_access_key_id", "").strip(),
+        section.get("aws_secret_access_key", "").strip(),
+        section.get("aws_session_token", "").strip() or None,
+    )
+
+
 def cmd_creds_set(args: argparse.Namespace) -> int:
     engine = _engine()
-    print("AWS credentials (stored encrypted, never printed).")
-    access_key_id = input("AWS access key id: ").strip()
-    secret = getpass.getpass("AWS secret access key: ").strip()
-    token = getpass.getpass("AWS session token (optional, Enter to skip): ").strip() or None
+    if args.from_env:
+        access_key_id = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+        secret = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+        token = os.environ.get("AWS_SESSION_TOKEN", "").strip() or None
+        if not access_key_id or not secret:
+            raise StudioError("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set in this shell")
+    elif args.profile:
+        access_key_id, secret, token = _creds_from_profile(args.profile)
+    else:
+        # Note: macOS limits a typed/pasted line to 1024 chars; long STS session tokens
+        # get truncated here. Use --from-env or --profile for temporary credentials.
+        print("AWS credentials (stored encrypted, never printed; typing is invisible).")
+        access_key_id = getpass.getpass("AWS access key id: ").strip()
+        secret = getpass.getpass("AWS secret access key: ").strip()
+        token = getpass.getpass("AWS session token (optional, Enter to skip): ").strip() or None
+
+    if not args.no_verify:
+        ok, message = engine.verify_aws_credentials(access_key_id, secret, token)
+        print(message)
+        if not ok:
+            raise StudioError("credentials NOT saved: AWS rejected them (expired or truncated session token?)")
     engine.set_aws_credentials(access_key_id, secret, token)
     print("Saved.")
+    if args.from_env:
+        print("Tip: run 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' to clear them from this shell.")
     return 0
 
 
@@ -155,7 +189,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init", help="create the Studio home, master key and database").set_defaults(func=cmd_init)
 
     creds = sub.add_parser("creds", help="manage your AWS credentials").add_subparsers(dest="creds_cmd", required=True)
-    creds.add_parser("set", help="store AWS credentials (prompted, encrypted)").set_defaults(func=cmd_creds_set)
+    cs = creds.add_parser("set", help="store AWS credentials (encrypted); verified with STS if the aws CLI is installed")
+    src = cs.add_mutually_exclusive_group()
+    src.add_argument("--from-env", action="store_true",
+                     help="read AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN from this shell")
+    src.add_argument("--profile", help="read a profile from ~/.aws/credentials")
+    cs.add_argument("--no-verify", action="store_true", help="skip the STS check")
+    cs.set_defaults(func=cmd_creds_set)
     creds.add_parser("status", help="show whether credentials are configured").set_defaults(func=cmd_creds_status)
 
     d = sub.add_parser("deploy", help="create a deployment from a tfvars file and apply it")
@@ -203,7 +243,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("\nInterrupted. The workdir has been saved; check 'studio list'.", file=sys.stderr)
+        if args.func in (cmd_deploy, cmd_apply, cmd_destroy):
+            print("\nInterrupted. The workdir has been saved; check 'studio list'.", file=sys.stderr)
+        else:
+            print("\nInterrupted.", file=sys.stderr)
         return 130
 
 
