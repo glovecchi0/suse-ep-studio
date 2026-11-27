@@ -1,0 +1,142 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from ep_studio.credentials import parse_credentials_text
+from ep_studio.lab import LabError, LabSpec, build_tfvars
+from ep_studio.web import create_app
+
+LAB = {"prefix": "lab1", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1}
+
+
+@pytest.fixture
+def client(settings, monkeypatch):
+    monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
+    app = create_app(settings)
+    with TestClient(app) as c:
+        c.app_jobs = app.state.jobs
+        yield c
+
+
+def _with_creds(client):
+    r = client.put("/api/credentials", json={"access_key_id": "AKIAFAKE", "secret_access_key": "s"})
+    assert r.status_code == 200
+
+
+def _wait(client):
+    client.app_jobs.wait_all()
+
+
+# --- pure helpers ---------------------------------------------------------
+
+
+def test_parse_portal_exports_and_credentials_file():
+    exports = 'export AWS_ACCESS_KEY_ID="ASIAX"\nexport AWS_SECRET_ACCESS_KEY="sec"\nexport AWS_SESSION_TOKEN="tok/+=="\n'
+    assert parse_credentials_text(exports) == {"access_key_id": "ASIAX", "secret_access_key": "sec", "session_token": "tok/+=="}
+    block = "[123_Admin]\naws_access_key_id=ASIAY\naws_secret_access_key=sec2\naws_session_token=tok2\n"
+    assert parse_credentials_text(block)["access_key_id"] == "ASIAY"
+    powershell = '$Env:AWS_ACCESS_KEY_ID="ASIAZ"\n$Env:AWS_SECRET_ACCESS_KEY="s3"\n'
+    assert parse_credentials_text(powershell)["access_key_id"] == "ASIAZ"
+
+
+@pytest.mark.parametrize("prefix", ["ab", "Lab1", "1lab", "lab-", "la--b", "a" * 21, 'x"; rm'])
+def test_invalid_prefixes(prefix):
+    with pytest.raises(LabError):
+        LabSpec(prefix, "eu-central-1", False, 1).validate()
+
+
+def test_tfvars_has_only_the_4_inputs_plus_generated_secrets():
+    text = build_tfvars(LabSpec("lab1", "eu-central-1", True, 3), "Pw1aaaaaaaaaaaaaaaaa", "Tk1aaaaaaaaaaaaaaaaa")
+    keys = [line.split("=")[0].strip() for line in text.splitlines()]
+    assert keys == ["prefix", "region", "spot_instance", "harvester_node_count", "harvester_password", "harvester_first_node_token"]
+    assert "spot_instance              = true" in text
+
+
+# --- API ------------------------------------------------------------------
+
+
+def test_credentials_flow(client):
+    assert client.get("/api/credentials").json()["configured"] is False
+    r = client.put("/api/credentials", json={"text": 'export AWS_ACCESS_KEY_ID="ASIAX"\nexport AWS_SECRET_ACCESS_KEY="s"\nexport AWS_SESSION_TOKEN="t"'})
+    assert r.status_code == 200 and r.json()["configured"] is True
+    assert "s" not in r.json().values()
+    assert client.put("/api/credentials", json={"text": "nothing useful"}).status_code == 400
+
+
+def test_create_requires_credentials(client):
+    r = client.post("/api/deployments", json=LAB)
+    assert r.status_code == 400 and "credentials" in r.json()["detail"]
+
+
+def test_validation_errors(client):
+    _with_creds(client)
+    r = client.post("/api/deployments", json={**LAB, "prefix": "BAD"})
+    assert r.status_code == 400 and "prefix" in r.json()["detail"]
+    r = client.post("/api/deployments", json={**LAB, "harvester_node_count": 2})
+    assert r.status_code == 400
+
+
+def test_full_lifecycle_with_log_stream(client):
+    _with_creds(client)
+    r = client.post("/api/deployments", json={**LAB, "name": "demo"})
+    assert r.status_code == 202
+    dep_id = r.json()["id"]
+
+    # The stream follows the run to its end.
+    with client.stream("GET", f"/api/deployments/{dep_id}/logs/stream") as s:
+        body = "".join(s.iter_text())
+    assert "event: run" in body
+    assert "Apply complete!" in body
+    assert 'event: end\ndata: {"run_status": "succeeded", "status": "active"}' in body
+    _wait(client)
+
+    dep = client.get(f"/api/deployments/{dep_id}").json()
+    assert dep["status"] == "active" and dep["name"] == "demo"
+    assert dep["outputs"]["harvester_url"] == "https://lab1.1.2.3.4.sslip.io"
+    assert dep["outputs"]["harvester_password"] is None  # sensitive outputs are never sent
+    assert [r["action"] for r in dep["runs"]] == ["apply"]
+
+    secrets = client.get(f"/api/deployments/{dep_id}/secrets").json()
+    assert len(secrets["harvester_password"]) == 20 and secrets["harvester_password"] != "SecretPassword.123"
+
+    kc = client.get(f"/api/deployments/{dep_id}/kubeconfig")
+    assert kc.status_code == 200 and b"clusters: [lab1]" in kc.content
+    assert 'filename="lab1-kubeconfig.yml"' in kc.headers["content-disposition"]
+
+    assert [d["id"] for d in client.get("/api/deployments").json()] == [dep_id]
+
+    assert client.post(f"/api/deployments/{dep_id}/destroy").status_code == 202
+    _wait(client)
+    assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "destroyed"
+    assert client.get("/api/deployments").json() == []
+    assert len(client.get("/api/deployments?all=true").json()) == 1
+    assert client.get(f"/api/deployments/{dep_id}/secrets").json() == {}
+    assert client.post(f"/api/deployments/{dep_id}/destroy").status_code == 409
+
+
+def test_two_labs_in_parallel(client):
+    _with_creds(client)
+    a = client.post("/api/deployments", json={**LAB, "prefix": "lab-a"}).json()["id"]
+    b = client.post("/api/deployments", json={**LAB, "prefix": "lab-b"}).json()["id"]
+    _wait(client)
+    assert {client.get(f"/api/deployments/{x}").json()["status"] for x in (a, b)} == {"active"}
+    # Same prefix again is refused while lab-a is live.
+    assert client.post("/api/deployments", json={**LAB, "prefix": "lab-a"}).status_code == 409
+
+
+def test_failed_apply_then_retry(client, monkeypatch):
+    _with_creds(client)
+    monkeypatch.setenv("FAKE_TF_FAIL_APPLY", "1")
+    dep_id = client.post("/api/deployments", json=LAB).json()["id"]
+    _wait(client)
+    dep = client.get(f"/api/deployments/{dep_id}").json()
+    assert dep["status"] == "failed" and "exited with code 1" in dep["last_error"]
+    assert "Error: timeout" in client.get(f"/api/deployments/{dep_id}/logs").text
+    monkeypatch.delenv("FAKE_TF_FAIL_APPLY")
+    assert client.post(f"/api/deployments/{dep_id}/apply").status_code == 202
+    _wait(client)
+    assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "active"
+
+
+def test_unknown_deployment(client):
+    assert client.get("/api/deployments/hc-nope").status_code == 404
+    assert client.get("/api/deployments/hc-nope/logs/stream").status_code == 404

@@ -1,0 +1,8 @@
+<p class="notice ok">
+  Lab <strong>{{ values.name or values.prefix }}</strong> (<code>{{ dep_id }}</code>) created:
+  {{ values.harvester_node_count }} node(s), {{ 'spot' if values.spot_instance else 'on-demand' }}, {{ values.region }}.
+  You can leave this page: the deploy keeps running. <a href="/instances/{{ dep_id }}">Open the lab page →</a>
+</p>
+{% set stream_url = "/api/deployments/" ~ dep_id ~ "/logs/stream?after=0" %}
+{% set done_link = "/instances/" ~ dep_id %}
+{% include "_log_viewer.html" %}

@@ -18,6 +18,10 @@ dist/
 !examples/*.tfvars.example
 
 # Secrets
+# Kubeconfig naming convention: `studio kubeconfig` and the UI always write <name>-kubeconfig.yml
+*-kubeconfig.yml
+# harvester-cloud's own kubeconfig name (inside Terraform workdirs)
+*_kube_config.yml
 *.pem
 *.key
 .env

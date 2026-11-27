@@ -133,7 +133,7 @@ harvester_url = "https://demo-lab.203.0.113.10.sslip.io"
 longhorn_url = "https://demo-lab.203.0.113.10.sslip.io/dashboard/c/local/longhorn"
 
 Deployment hc-426d1b81: active
-Run 'studio show hc-426d1b81' for URLs and 'studio kubeconfig hc-426d1b81 -o FILE' for the kubeconfig.
+Run 'studio show hc-426d1b81' for URLs and 'studio kubeconfig hc-426d1b81' for the kubeconfig.
 ```
 
 You can close the terminal tab only **after** this point. To follow a run from another tab:
@@ -181,11 +181,35 @@ Runs:
 
 - Open `harvester_url` in a browser (self-signed certificate: accept the warning) and log in with the
   `harvester_password` from your tfvars.
-- Get the kubeconfig (written with mode 0600):
+- Get the kubeconfig. harvester-cloud created it during the apply and the Studio keeps it encrypted
+  in the deployment archive; this command **extracts** a copy (mode 0600, `--force` to overwrite).
+  Nothing is regenerated and the cluster is not contacted. Details in
+  [storage-lifecycle.md](storage-lifecycle.md#the-kubeconfig-created-once-extracted-on-demand).
+  The file is always named `<name>-kubeconfig.yml` (see the
+  [naming convention](../README.md#kubeconfig-naming-convention)):
 
 ```bash
-cd ~/suse/suse-ep-studio && .venv/bin/studio kubeconfig hc-426d1b81 -o ~/test1-harvester.yml && KUBECONFIG=~/test1-harvester.yml kubectl get nodes
+cd ~/suse/suse-ep-studio && .venv/bin/studio kubeconfig hc-426d1b81 -o ~/test1-kubeconfig.yml
 ```
+
+```
+Kubeconfig written to /Users/you/test1-kubeconfig.yml (mode 0600). Use: export KUBECONFIG=/Users/you/test1-kubeconfig.yml
+```
+
+  Without `-o` it is written to the current folder as `demo-lab-kubeconfig.yml` (`<prefix>-kubeconfig.yml`).
+  A name not ending with `-kubeconfig.yml` is refused.
+
+- Use it, for a single command or for the whole shell:
+
+```bash
+KUBECONFIG=~/test1-kubeconfig.yml kubectl get nodes
+```
+
+```bash
+export KUBECONFIG=~/test1-kubeconfig.yml
+```
+
+The file gives cluster-admin access: do not commit or share it, and delete it after the destroy.
 
 Run numbers (`#5`) are global across all deployments, so they do not start from 1 for each lab.
 
@@ -227,6 +251,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/studio list --all
 | `bash: studio: command not found` | new tab without the venv | use `.venv/bin/studio` as in this guide |
 | `bash: syntax error near unexpected token 'newline'` | `<id>` typed literally | replace it with the real id, e.g. `hc-426d1b81` |
 | `deployment hc-… already uses prefix … in region …` | an older deployment with that prefix is not destroyed yet | `studio apply <old-id>` to resume it, or `studio destroy <old-id>` first |
+| `the file name must end with '-kubeconfig.yml'` | `studio kubeconfig -o` with another name | use a name like `mylab-kubeconfig.yml`, or omit `-o` |
 | status `failed` / `interrupted` | Terraform error, Ctrl-C or crash: the workdir is saved anyway | `studio logs <id>`, then `studio apply <id>` or `studio destroy <id>` |
 | status `destroy_failed` | e.g. AWS dependency error | `studio logs <id>`, fix, run `studio destroy <id>` again |
 

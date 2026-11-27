@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Create · SUSE EP Studio{% endblock %}
+{% block content %}
+<h2>Create a Harvester lab</h2>
+<p class="muted">A single cloud VM on AWS running nested Harvester (harvester-cloud <code>main</code>). It takes about 25 minutes.</p>
+<div id="create-area">
+  {% include "_create_form.html" %}
+</div>
+{% endblock %}

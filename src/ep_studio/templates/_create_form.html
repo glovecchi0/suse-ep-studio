@@ -1,0 +1,48 @@
+{% if not has_creds %}
+  <p class="notice bad">No AWS credentials yet: <a href="/credentials">add them first</a>.</p>
+{% endif %}
+{% if error %}
+  <p class="notice bad" role="alert">{{ error }}</p>
+{% endif %}
+<form hx-post="/create" hx-target="#create-area" hx-disabled-elt="find button">
+  <article>
+    <div class="grid">
+      <label>
+        Prefix
+        <input name="prefix" value="{{ values.prefix }}" required autocomplete="off"
+               pattern="[a-z][a-z0-9\-]{1,18}[a-z0-9]" placeholder="e.g. demo-lab"
+               aria-describedby="prefix-help">
+        <small id="prefix-help">3–20 chars: lowercase letters, digits, '-'. Used in every AWS resource name and in the Harvester URL.</small>
+      </label>
+      <label>
+        Region
+        <select name="region">
+          {% for r in regions %}<option value="{{ r }}" {% if r == values.region %}selected{% endif %}>{{ r }}</option>{% endfor %}
+        </select>
+        <small>eu-central-1 is the region validated so far.</small>
+      </label>
+    </div>
+    <div class="grid">
+      <label>
+        Harvester nodes
+        <select name="harvester_node_count">
+          {% for n in node_counts %}<option value="{{ n }}" {% if n == values.harvester_node_count %}selected{% endif %}>{{ n }}</option>{% endfor %}
+        </select>
+        <small>Nested VMs on one cloud instance. 1 node: m8i.4xlarge.</small>
+      </label>
+      <fieldset>
+        <legend>Instance type</legend>
+        <label><input type="checkbox" role="switch" name="spot_instance" value="true" {% if values.spot_instance %}checked{% endif %}> Spot instance</label>
+        <small>Cheaper, but AWS can reclaim it at any time. Off = on-demand.</small>
+      </fieldset>
+    </div>
+    <label>
+      Name <small class="muted">(optional)</small>
+      <input name="name" value="{{ values.name }}" maxlength="40" placeholder="defaults to the prefix">
+    </label>
+    <footer>
+      <button type="submit" {% if not has_creds %}disabled{% endif %}>Create lab</button>
+      <small class="muted">The Harvester password is generated for you and shown on the lab page.</small>
+    </footer>
+  </article>
+</form>

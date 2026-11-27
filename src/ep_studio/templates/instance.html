@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ dep.name }} · SUSE EP Studio{% endblock %}
+{% block content %}
+<p><a href="/instances">← Instances</a></p>
+
+<div id="summary" hx-get="/instances/{{ dep.id }}/summary" hx-trigger="deployment-finished from:body">
+  {% include "_instance_summary.html" %}
+</div>
+
+{% if runs or follow is not none %}
+  {% if follow is not none %}
+    {% set stream_url = "/api/deployments/" ~ dep.id ~ "/logs/stream?after=" ~ follow %}
+  {% else %}
+    {% set stream_url = "/api/deployments/" ~ dep.id ~ "/logs/stream" %}
+  {% endif %}
+  {% include "_log_viewer.html" %}
+{% endif %}
+{% endblock %}

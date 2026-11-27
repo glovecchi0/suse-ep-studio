@@ -1,0 +1,59 @@
+/* SUSE EP Studio: small additions on top of Pico CSS. */
+/* Same selectors as Pico's own theme block, so these win. */
+:root,
+:root:not([data-theme=dark]),
+[data-theme=light] {
+  --pico-primary: #30ba78;            /* SUSE jungle green */
+  --pico-primary-background: #30ba78;
+  --pico-primary-border: #30ba78;
+  --pico-primary-hover: #249a62;
+  --pico-primary-hover-background: #249a62;
+  --pico-primary-hover-border: #249a62;
+  --pico-primary-focus: rgba(48, 186, 120, 0.25);
+  --ok: #1e8f5a;
+  --bad: #c0392b;
+  --busy: #2563eb;
+  --muted: #6b7280;
+}
+
+.topbar { border-bottom: 1px solid var(--pico-muted-border-color); margin-bottom: 1.5rem; }
+.brand { text-decoration: none; }
+.muted { color: var(--muted); }
+footer.container { margin-top: 3rem; }
+
+.row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.row h2, .row hgroup { margin-bottom: 0.5rem; }
+label.inline { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; }
+label.inline input { margin: 0; }
+
+.badge {
+  display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px;
+  font-size: 0.8rem; font-weight: 600; white-space: nowrap;
+  border: 1px solid currentColor;
+}
+.badge.big { font-size: 1rem; padding: 0.25rem 0.9rem; }
+.badge.ok { color: var(--ok); }
+.badge.bad { color: var(--bad); }
+.badge.busy { color: var(--busy); }
+.badge.muted { color: var(--muted); }
+
+.notice { padding: 0.6rem 0.9rem; border-radius: var(--pico-border-radius); border-left: 4px solid; }
+.notice.ok { border-color: var(--ok); background: rgba(30, 143, 90, 0.08); }
+.notice.bad { border-color: var(--bad); background: rgba(192, 57, 43, 0.08); }
+.notice-slot:empty { display: none; }
+
+button.small, [role="button"].small { padding: 0.2rem 0.6rem; font-size: 0.85rem; }
+button.danger { background: var(--bad); border-color: var(--bad); }
+code.secret { font-size: 1rem; user-select: all; }
+
+article.empty { text-align: center; }
+
+/* Terraform log */
+article.log { padding: 0; overflow: hidden; }
+article.log > header, article.log > footer { margin: 0; padding: 0.6rem 1rem; }
+article.log pre {
+  margin: 0; height: 28rem; overflow: auto; padding: 0.8rem 1rem;
+  background: #0f172a; color: #e2e8f0; font-size: 0.78rem; line-height: 1.35;
+  white-space: pre-wrap; word-break: break-word; border-radius: 0;
+}
+article.log [data-step] { font-family: var(--pico-font-family-monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 75%; }

@@ -61,6 +61,31 @@ def test_creds_from_profile(settings, tmp_path, monkeypatch):
     assert main(["creds", "set", "--profile", "missing", "--no-verify"]) == 2
 
 
+def test_kubeconfig_naming_convention(settings, tfvars, tmp_path, monkeypatch, capsys):
+    e = Engine(settings)
+    e.set_aws_credentials("AKIAFAKE", "secret")
+    dep_id = e.create_deployment(tfvars("lab1"))
+    e.apply(dep_id)
+    e.close()
+    monkeypatch.chdir(tmp_path)
+
+    # Default: ./<prefix>-kubeconfig.yml
+    assert main(["kubeconfig", dep_id]) == 0
+    default = tmp_path / "lab1-kubeconfig.yml"
+    assert default.exists() and default.stat().st_mode & 0o777 == 0o600
+    assert str(default.resolve()) in capsys.readouterr().out
+
+    # Custom names must keep the suffix.
+    assert main(["kubeconfig", dep_id, "-o", str(tmp_path / "mine-kubeconfig.yml")]) == 0
+    for bad in ("mine.yml", "mine-harvester.yml", "-kubeconfig.yml"):
+        assert main(["kubeconfig", dep_id, "-o", str(tmp_path / bad)]) == 2
+        assert not (tmp_path / bad).exists()
+
+    # Existing file needs --force.
+    assert main(["kubeconfig", dep_id]) == 2
+    assert main(["kubeconfig", dep_id, "--force"]) == 0
+
+
 def test_from_env_without_variables(settings, monkeypatch):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(k, raising=False)

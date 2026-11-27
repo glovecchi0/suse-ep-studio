@@ -125,7 +125,7 @@ def _report(engine: Engine, dep_id: str, status: str) -> int:
     if dep["last_error"]:
         print(f"Error: {dep['last_error']}")
     if status == "active":
-        print(f"Run 'studio show {dep_id}' for URLs and 'studio kubeconfig {dep_id} -o FILE' for the kubeconfig.")
+        print(f"Run 'studio show {dep_id}' for URLs and 'studio kubeconfig {dep_id}' for the kubeconfig.")
     elif status in ("failed", "destroy_failed"):
         print(f"The workdir was saved: check 'studio logs {dep_id}', then retry.")
     return 0 if status in ("active", "destroyed") else 1
@@ -164,21 +164,41 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+KUBECONFIG_SUFFIX = "-kubeconfig.yml"
+
+
 def cmd_kubeconfig(args: argparse.Namespace) -> int:
-    data = _engine().kubeconfig(args.id)
-    out = Path(args.output).expanduser()
+    engine = _engine()
+    data = engine.kubeconfig(args.id)
+    # Naming convention: every exported kubeconfig ends with "-kubeconfig.yml",
+    # so a single .gitignore rule keeps them out of any repository.
+    if args.output:
+        out = Path(args.output).expanduser()
+        if not out.name.endswith(KUBECONFIG_SUFFIX) or out.name == KUBECONFIG_SUFFIX:
+            raise StudioError(f"the file name must end with '{KUBECONFIG_SUFFIX}' (e.g. mylab{KUBECONFIG_SUFFIX})")
+    else:
+        out = Path(f"{engine.get(args.id)['prefix'] or args.id}{KUBECONFIG_SUFFIX}")
     if out.exists() and not args.force:
         raise StudioError(f"{out} exists, use --force to overwrite")
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
-    print(f"Kubeconfig written to {out} (mode 0600). Use: export KUBECONFIG={out}")
+    path = out.resolve()
+    print(f"Kubeconfig written to {path} (mode 0600). Use: export KUBECONFIG={path}")
     return 0
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
     _engine()  # recovery runs automatically when the engine is built
     print("Recovery check done.")
+    return 0
+
+
+def cmd_web(args: argparse.Namespace) -> int:
+    from .web import serve
+
+    print(f"SUSE EP Studio UI on http://{args.host}:{args.port}  (Ctrl-C to stop)")
+    serve(host=args.host, port=args.port)
     return 0
 
 
@@ -225,13 +245,18 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("--run", type=int, help="run number (see 'studio show')")
     lg.set_defaults(func=cmd_logs)
 
-    k = sub.add_parser("kubeconfig", help="write the Harvester kubeconfig to a file")
+    k = sub.add_parser("kubeconfig", help="extract the Harvester kubeconfig to <name>-kubeconfig.yml")
     k.add_argument("id")
-    k.add_argument("-o", "--output", required=True)
+    k.add_argument("-o", "--output", help="file name ending with -kubeconfig.yml (default: ./<prefix>-kubeconfig.yml)")
     k.add_argument("--force", action="store_true")
     k.set_defaults(func=cmd_kubeconfig)
 
     sub.add_parser("recover", help="save workdirs left by a crash and release stale locks").set_defaults(func=cmd_recover)
+
+    w = sub.add_parser("web", help="start the web UI and its API")
+    w.add_argument("--host", default="127.0.0.1", help="listen address (default: localhost only)")
+    w.add_argument("--port", type=int, default=8080)
+    w.set_defaults(func=cmd_web)
     return p
 
 

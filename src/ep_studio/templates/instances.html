@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Instances · SUSE EP Studio{% endblock %}
+{% block content %}
+<div class="row">
+  <h2>Instances</h2>
+  <a href="/create" role="button">New lab</a>
+</div>
+
+<label class="inline">
+  <input type="checkbox" name="all" value="true"
+         hx-get="/instances/table" hx-target="#instances" hx-include="this">
+  show destroyed
+</label>
+
+<div id="instances" hx-get="/instances/table" hx-trigger="every 5s" hx-include="[name=all]">
+  {% include "_instances_table.html" %}
+</div>
+{% endblock %}

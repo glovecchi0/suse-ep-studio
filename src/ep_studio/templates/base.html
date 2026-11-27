@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}SUSE EP Studio{% endblock %}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.0.6/css/pico.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="container topbar">
+    <nav>
+      <ul><li><a href="/instances" class="brand"><strong>SUSE EP Studio</strong></a> <small class="muted">harvester-cloud · AWS</small></li></ul>
+      <ul>
+        <li><a href="/instances" {% if nav == 'instances' %}aria-current="page"{% endif %}>Instances</a></li>
+        <li><a href="/create" {% if nav == 'create' %}aria-current="page"{% endif %}>Create</a></li>
+        <li><a href="/credentials" {% if nav == 'credentials' %}aria-current="page"{% endif %}>Cloud credentials</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="container muted"><small>{% if demo_mode %}<strong>DEMO mode</strong> (fake Terraform, no AWS) · {% endif %}Local single-user mode · data in {{ studio_home }} · <a href="/docs">API</a></small></footer>
+</body>
+</html>

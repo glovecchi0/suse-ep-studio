@@ -70,7 +70,9 @@ class Database:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         # isolation_level=None: autocommit, every statement is its own transaction.
-        self.conn = sqlite3.connect(path, isolation_level=None)
+        # check_same_thread=False: the web server may use one Engine from different worker
+        # threads, but never concurrently (each request/job/stream has its own Engine).
+        self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA busy_timeout = 5000")

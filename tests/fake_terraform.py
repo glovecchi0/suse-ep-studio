@@ -6,14 +6,40 @@
   does via `data "local_file" "ssh_private_key"`. This is the property the
   Studio must preserve by archiving the whole workdir.
 
-Behaviour switches (env): FAKE_TF_FAIL_APPLY, FAKE_TF_FAIL_DESTROY.
+Behaviour switches (env): FAKE_TF_FAIL_APPLY, FAKE_TF_FAIL_DESTROY,
+FAKE_TF_DELAY=<seconds per simulated step> (UI development: makes apply/destroy
+take a while and print progress like the real thing).
 """
 
 import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
+
+DELAY = float(os.environ.get("FAKE_TF_DELAY", "0"))
+
+STEPS = [
+    "module.harvester_node.aws_vpc.vpc",
+    "module.harvester_node.aws_security_group.sg",
+    "module.harvester_node.aws_s3_object.vhd",
+    "module.harvester_node.aws_ebs_snapshot_import.opensuse_snapshot",
+    "module.harvester_node.aws_instance.instance",
+    "null_resource.harvester_node_startup",
+]
+
+
+def progress(verb: str) -> None:
+    """Print Terraform-like progress lines, slowly when FAKE_TF_DELAY is set."""
+    if not DELAY:
+        return
+    for step in STEPS:
+        print(f"{step}: {verb}...", flush=True)
+        for i in range(1, 3):
+            time.sleep(DELAY)
+            print(f"{step}: Still {verb.lower()}... [{i * 10}s elapsed]", flush=True)
+        print(f"{step}: {verb} complete", flush=True)
 
 STATE = Path("terraform.tfstate")
 
@@ -42,6 +68,7 @@ def main() -> int:
         key.write_text("-----BEGIN FAKE KEY-----\n")
         key.chmod(0o600)
         print("aws_instance.harvester: Creating...")
+        progress("Creating")
         if os.environ.get("FAKE_TF_FAIL_APPLY"):
             STATE.write_text(json.dumps({"resources": ["aws_instance.harvester"]}))
             print("Error: timeout while waiting for Harvester")
@@ -68,6 +95,7 @@ def main() -> int:
             print("Error: no state")
             return 1
         print(f"destroying {json.loads(STATE.read_text())['resources']}")
+        progress("Destroying")
         if os.environ.get("FAKE_TF_FAIL_DESTROY"):
             print("Error: DependencyViolation")
             return 1

@@ -1,0 +1,71 @@
+<div class="row">
+  <hgroup>
+    <h2>{{ dep.name }}</h2>
+    <p><code>{{ dep.id }}</code> · prefix <code>{{ dep.prefix }}</code> · {{ dep.region }}</p>
+  </hgroup>
+  <span class="badge big {{ badge(dep.status) }}">{{ dep.status }}</span>
+</div>
+
+{% if dep.last_error %}
+  <p class="notice bad">{{ dep.last_error }}</p>
+{% endif %}
+
+<div class="grid">
+  <article>
+    <header><strong>Access</strong></header>
+    {% if outputs.harvester_url %}
+      <p>Harvester UI<br><a href="{{ outputs.harvester_url }}" target="_blank" rel="noopener">{{ outputs.harvester_url }}</a></p>
+      {% if outputs.longhorn_url %}<p>Longhorn<br><a href="{{ outputs.longhorn_url }}" target="_blank" rel="noopener">{{ outputs.longhorn_url }}</a></p>{% endif %}
+      {% if outputs.first_instance_public_ip %}<p>Public IP <code>{{ outputs.first_instance_public_ip }}</code></p>{% endif %}
+    {% else %}
+      <p class="muted">Available when the lab is active.</p>
+    {% endif %}
+    {% if dep.status != 'destroyed' %}
+      <div id="secrets">
+        <button class="outline secondary small" hx-get="/instances/{{ dep.id }}/secrets" hx-target="#secrets">Show Harvester password</button>
+      </div>
+    {% endif %}
+  </article>
+
+  <article>
+    <header><strong>Actions</strong></header>
+    {% if has_kubeconfig %}
+      <p><a href="/api/deployments/{{ dep.id }}/kubeconfig" role="button" class="outline" download>Download kubeconfig</a><br>
+      <small class="muted">Saved as <code>{{ dep.prefix }}-kubeconfig.yml</code>: cluster-admin access, keep it private.</small></p>
+    {% endif %}
+    {% if busy %}
+      <p aria-busy="true">Terraform is running…</p>
+    {% elif dep.status == 'destroyed' %}
+      <p class="muted">Destroyed. Nothing is left in the cloud; only the logs are kept.</p>
+    {% else %}
+      {% if dep.status in ('failed', 'interrupted') %}
+        <p><button class="outline" hx-post="/instances/{{ dep.id }}/apply" hx-target="#action-msg">Retry apply</button></p>
+      {% endif %}
+      <p><button class="danger" hx-post="/instances/{{ dep.id }}/destroy" hx-target="#action-msg"
+                 hx-prompt="This deletes every AWS resource of this lab. Type the id ({{ dep.id }}) to confirm.">Destroy</button></p>
+    {% endif %}
+    <p id="action-msg" class="notice-slot"></p>
+  </article>
+</div>
+
+<details>
+  <summary>Details and runs</summary>
+  <table>
+    <tr><th>harvester-cloud commit</th><td><code>{{ (dep.source_commit or '-')[:12] }}</code> ({{ dep.source_ref }})</td></tr>
+    <tr><th>Created</th><td>{{ dep.created_at }}</td></tr>
+    <tr><th>Updated</th><td>{{ dep.updated_at }}</td></tr>
+  </table>
+  <table class="striped">
+    <thead><tr><th>Run</th><th>Action</th><th>Status</th><th>Started</th><th>Finished</th><th></th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td>#{{ r.id }}</td><td>{{ r.action }}</td>
+        <td><span class="badge {{ 'ok' if r.status == 'succeeded' else ('busy' if r.status == 'running' else 'bad') }}">{{ r.status }}</span></td>
+        <td>{{ r.started_at }}</td><td>{{ r.finished_at or '…' }}</td>
+        <td><a href="/api/deployments/{{ dep.id }}/logs?run={{ r.id }}" target="_blank">full log</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</details>

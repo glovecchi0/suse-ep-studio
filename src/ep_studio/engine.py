@@ -24,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import tarfile
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -34,11 +35,15 @@ from typing import TextIO
 from . import crypto
 from .config import Settings
 from .db import LOCAL_USER_ID, Database
+from .lab import LabSpec, build_tfvars, generate_secret, read_lab_secrets
 from .runner import LineCallback, build_env, run_terraform, terraform_output_json
 from .source import prepare_source
 from .storage import LocalStorage, Storage
 
 PROVIDER = "aws"
+
+# Serialises workdir preparation + `terraform init` across threads (web UI jobs).
+_PREPARE_LOCK = threading.Lock()
 
 
 class StudioError(Exception):
@@ -303,6 +308,24 @@ class Engine:
         )
         return deployment_id
 
+    def create_lab(self, spec: LabSpec, name: str | None = None) -> str:
+        """Register a deployment from the 4 UI inputs; Harvester password and token are generated."""
+        tfvars = build_tfvars(spec, harvester_password=generate_secret(), join_token=generate_secret())
+        return self.create_deployment(tfvars, name=name)
+
+    def _tfvars(self, dep: sqlite3.Row) -> bytes:
+        return crypto.decrypt(
+            self._dek(dep), self.storage.get(f"{self._blob_prefix(dep)}/terraform.tfvars.enc"), f"tfvars:{dep['id']}"
+        )
+
+    def lab_secrets(self, deployment_id: str) -> dict[str, str]:
+        """Harvester password / join token of a live deployment (from its encrypted tfvars)."""
+        dep = self._get(deployment_id)
+        key = f"{self._blob_prefix(dep)}/terraform.tfvars.enc"
+        if not self.storage.exists(key):
+            return {}
+        return read_lab_secrets(self._tfvars(dep).decode())
+
     def apply(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
         """terraform init + apply. Works for a new deployment and to retry a failed one. Returns the final status."""
         dep = self._get(deployment_id)
@@ -312,22 +335,21 @@ class Engine:
 
         with self._session(dep, "apply") as sess:
             self.db.update_deployment(deployment_id, status="applying", last_error=None)
-            if dep["archive_key"]:
-                self._restore_workdir(dep, sess.workdir)
-            else:
-                commit = prepare_source(self.settings, sess.workdir)
-                self.db.update_deployment(deployment_id, source_commit=commit)
-
-            project = self._project_dir(sess.workdir)
-            if not project.is_dir():
-                raise StudioError(f"{self.settings.project_subdir} not found in the source")
-            tfvars = crypto.decrypt(
-                self._dek(dep), self.storage.get(f"{self._blob_prefix(dep)}/terraform.tfvars.enc"), f"tfvars:{deployment_id}"
-            )
-            _write_private(project / "terraform.tfvars", tfvars)
-
             assert sess.log is not None
-            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+            # Shared git clone and provider cache are not safe for concurrent use:
+            # prepare + init one deployment at a time, the long apply runs in parallel.
+            with _PREPARE_LOCK:
+                if dep["archive_key"]:
+                    self._restore_workdir(dep, sess.workdir)
+                else:
+                    commit = prepare_source(self.settings, sess.workdir)
+                    self.db.update_deployment(deployment_id, source_commit=commit)
+
+                project = self._project_dir(sess.workdir)
+                if not project.is_dir():
+                    raise StudioError(f"{self.settings.project_subdir} not found in the source")
+                _write_private(project / "terraform.tfvars", self._tfvars(dep))
+                rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
             if rc == 0:
                 rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
             if rc != 0:
@@ -356,11 +378,11 @@ class Engine:
         with self._session(dep, "destroy") as sess:
             sess.status = "destroy_failed"
             self.db.update_deployment(deployment_id, status="destroying", last_error=None)
-            self._restore_workdir(dep, sess.workdir)
-            project = self._project_dir(sess.workdir)
-
             assert sess.log is not None
-            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+            with _PREPARE_LOCK:
+                self._restore_workdir(dep, sess.workdir)
+                project = self._project_dir(sess.workdir)
+                rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
             if rc == 0:
                 rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
             if rc != 0:

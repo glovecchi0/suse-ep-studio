@@ -1,0 +1,177 @@
+# Testing
+
+Why the Studio has automated tests, what they check, how to run them, and how they relate to the
+manual tests you do on AWS.
+
+## Two kinds of tests
+
+| | Automated tests (`pytest`) | Manual test on AWS |
+|---|---|---|
+| Checks | that **the Studio** behaves correctly in every case, errors included | that the whole chain Studio + harvester-cloud + AWS really works |
+| Runs against | a fake Terraform, in a temporary folder | real Terraform, real AWS account |
+| Time / cost | ~6 seconds, free | 25+ minutes per lab, paid |
+| When | after every change | from time to time, before a release |
+
+Neither replaces the other:
+
+- the automated tests **do not** check that AWS creates resources or that Harvester boots: that is
+  the job of the manual test;
+- the manual test **cannot** reasonably cover a crash in the middle of a destroy, a tampered archive,
+  two labs racing for the same prefix, or a 1500-character session token on every change: that is the
+  job of the automated tests.
+
+## Why they matter here
+
+1. **Protect what already works.** The Studio holds the only copy of the Terraform state of running
+   labs. A bug in the save/restore path means cloud resources nobody can destroy. Every change
+   (Garage instead of the local folder, GitHub login, Kubernetes Jobs…) is checked against that
+   before it is merged.
+2. **Cover the hard cases.** Failures, crashes and races are exactly what is hard to reproduce by
+   hand, and exactly where state gets lost.
+3. **Keep the bugs we found fixed.** Each problem met during the first real tests got its own test,
+   so it cannot come back unnoticed (see [Regression tests](#regression-tests)).
+4. **Verify AI-assisted changes.** The code is developed with an AI assistant: a green test run is
+   the quick way to know a change kept the expected behaviour without reading every line.
+
+## Running them
+
+```bash
+cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
+```
+
+```
+.............................................                            [100%]
+45 passed in 6.08s
+```
+
+Useful variants:
+
+```bash
+.venv/bin/pytest -q tests/test_engine.py              # one file
+.venv/bin/pytest -q -k destroy                        # tests whose name contains "destroy"
+.venv/bin/pytest -q -x                                # stop at the first failure
+.venv/bin/pytest -v                                   # one line per test, with its name
+```
+
+Each test runs in its own temporary folder: your real `~/.ep-studio` and `~/.ep-studio-dev` are never
+touched, and no request reaches AWS.
+
+## The fake Terraform
+
+`tests/fake_terraform.py` replaces the `terraform` binary. It behaves on disk like harvester-cloud,
+which is what the Studio cares about:
+
+| Command | What the fake does |
+|---|---|
+| `init` | creates `.terraform/` (with a dummy provider) and `.terraform.lock.hcl` |
+| `apply` | fails without AWS credentials in the environment; writes `<prefix>-ssh_private_key.pem`, `<prefix>_kube_config.yml` and `terraform.tfstate` in the working directory, like harvester-cloud does with `path.cwd` |
+| `output -json` | returns `harvester_url` (normal) and `harvester_password` (sensitive) |
+| `destroy` | **refuses to run if the `.pem` is missing**, like harvester-cloud's `data "local_file" "ssh_private_key"`; this is what proves that the Studio really restores the whole workdir |
+
+Switches (environment variables):
+
+| Variable | Effect |
+|---|---|
+| `FAKE_TF_FAIL_APPLY=1` | apply writes a partial state and fails (resources "half created") |
+| `FAKE_TF_FAIL_DESTROY=1` | destroy fails (e.g. an AWS dependency error) |
+| `FAKE_TF_DELAY=<seconds>` | prints realistic progress lines slowly; used by the UI demo mode |
+
+The same fake is used by `scripts/dev-ui.sh` (demo mode): the UI you click in demo mode runs exactly
+the code paths the tests check.
+
+## What each file tests
+
+### `test_crypto.py`: encryption
+
+| Test | Checks that… |
+|---|---|
+| `test_roundtrip` | data encrypted can be decrypted, and the ciphertext does not contain the plaintext |
+| `test_wrong_context_is_rejected` | a blob of deployment A cannot be decrypted as deployment B |
+| `test_tampering_is_detected` | changing one bit of an archive makes decryption fail |
+| `test_master_key_file_is_private_and_not_overwritten` | the master key file is 0600 and `studio init` never replaces an existing key |
+
+### `test_engine.py`: the deployment lifecycle
+
+| Test | Checks that… |
+|---|---|
+| `test_deploy_then_destroy_from_saved_workdir` | **the core promise**: deploy, plaintext workdir removed, nothing secret in clear in storage, outputs and kubeconfig readable, destroy rebuilt from the archive, archive deleted afterwards |
+| `test_archive_excludes_provider_cache_and_docs` | the archive has state, `.pem`, modules and lock file, but not the `.terraform/` provider cache nor upstream docs |
+| `test_failed_apply_keeps_partial_state_and_can_be_destroyed` | a failed apply still saves the state of the half-created resources, so they can be destroyed |
+| `test_failed_apply_can_be_retried` | `apply` again on a failed deployment works and both runs are recorded |
+| `test_failed_destroy_keeps_archive_and_can_be_retried` | a failed destroy keeps the archive; retrying works |
+| `test_destroy_of_never_applied_deployment` | destroying a deployment that never ran is immediate |
+| `test_operation_refused_while_locked` | two operations on the same deployment cannot run at once |
+| `test_recover_saves_workdir_of_dead_process` | after a crash mid-destroy, `recover` saves the newest state left on disk and releases the lock |
+| `test_tfvars_with_external_ssh_key_is_rejected` | a tfvars pointing to an SSH key outside the workdir is refused (it would not be saved) |
+| `test_same_prefix_and_region_is_rejected` | two live labs cannot share prefix + region (AWS names would collide) |
+| `test_temporary_credentials_require_session_token` | `ASIA…` keys without a session token are refused |
+| `test_missing_credentials` | nothing starts without AWS credentials |
+| `test_users_are_isolated` | a user can neither list nor destroy another user's deployment |
+
+### `test_cli.py`: the `studio` command
+
+| Test | Checks that… |
+|---|---|
+| `test_creds_from_env_keeps_long_session_token` | `creds set --from-env` keeps a token longer than 1024 chars, prints the verified identity and never the secrets |
+| `test_rejected_credentials_are_not_saved` | credentials rejected by AWS STS (e.g. truncated token) are not stored |
+| `test_creds_from_profile` | `creds set --profile` reads `~/.aws/credentials`; unknown profile is an error |
+| `test_kubeconfig_naming_convention` | `studio kubeconfig` writes `<prefix>-kubeconfig.yml` (0600), refuses names not ending with `-kubeconfig.yml`, needs `--force` to overwrite |
+| `test_from_env_without_variables` | a clear error when the variables are not set in the shell |
+
+### `test_web.py`: the JSON API
+
+| Test | Checks that… |
+|---|---|
+| `test_parse_portal_exports_and_credentials_file` | the 3 formats copied from the AWS portal are understood (macOS/Linux, credentials file, PowerShell) |
+| `test_invalid_prefixes` | 7 bad prefixes are refused (too short/long, uppercase, leading digit, trailing or double `-`, injection attempt) |
+| `test_tfvars_has_only_the_4_inputs_plus_generated_secrets` | the generated tfvars contains only the 4 inputs plus the generated password/token |
+| `test_credentials_flow` | saving credentials through the API, without echoing them back |
+| `test_create_requires_credentials` | creating a lab without credentials is refused |
+| `test_validation_errors` | invalid inputs return 400 with a readable message |
+| `test_full_lifecycle_with_log_stream` | create → live log stream to the end → outputs (sensitive ones never sent) → generated password → kubeconfig download → destroy → listed as destroyed |
+| `test_two_labs_in_parallel` | two labs deploy at the same time; a third with a used prefix is refused |
+| `test_failed_apply_then_retry` | failed apply visible with its error and log; retry through the API works |
+| `test_unknown_deployment` | unknown ids return 404 |
+
+### `test_ui.py`: the web pages
+
+| Test | Checks that… |
+|---|---|
+| `test_pages_render` | every page renders; `/` goes to Instances; unknown lab shows a "not found" page |
+| `test_credentials_form` | pasting the portal block saves the credentials without showing them; garbage gives a clear error |
+| `test_create_disabled_without_credentials` | the Create page points to Cloud credentials first |
+| `test_create_form_validation_keeps_values` | an invalid prefix shows the error and keeps what the user typed |
+| `test_create_follow_and_destroy` | create → lab page with URL, kubeconfig and password → destroy refused with a wrong confirmation, accepted with the right id → page shows `destroyed` |
+| `test_retry_button_after_failure` | after a failed apply the Retry button appears and works |
+| `test_stream_after_waits_for_the_new_run` | after clicking Destroy, the live log follows the new destroy run, not the old apply |
+
+## Regression tests
+
+Problems met during the first real runs, and the test that now guards each one:
+
+| Problem seen | Guarded by |
+|---|---|
+| SSO session token silently truncated by the terminal prompt (1024-char limit) | `test_creds_from_env_keeps_long_session_token`, `test_rejected_credentials_are_not_saved` |
+| `ASIA…` key saved without its session token | `test_temporary_credentials_require_session_token` |
+| new deploy with the prefix of a not-yet-destroyed lab | `test_same_prefix_and_region_is_rejected`, `test_two_labs_in_parallel` |
+| kubeconfig files saved in the repo with names git did not ignore | `test_kubeconfig_naming_convention` |
+| harvester-cloud reads the SSH key from disk during destroy | `test_deploy_then_destroy_from_saved_workdir` (the fake refuses destroy without the `.pem`) |
+
+## Adding a test
+
+When the behaviour of the Studio changes, a test changes with it:
+
+- lifecycle (apply, destroy, storage, crypto) → `test_engine.py`;
+- a new input, endpoint or page → `test_web.py` / `test_ui.py`;
+- a CLI command → `test_cli.py`;
+- a new failure mode of harvester-cloud → teach it to `fake_terraform.py` first, then test it.
+
+Shared setup (temporary home, fake harvester-cloud checkout, fake terraform, engine with
+credentials) comes from the fixtures in `tests/conftest.py`: a new test usually needs only
+`engine`, `settings`, `tfvars` or `client` as arguments.
+
+## Next: running them automatically
+
+The plan is a GitHub Actions workflow that runs `pytest` on every push and pull request, so nothing
+reaches the public repository without passing them. A green check on the PR will then be the signal
+that a change is safe to merge.

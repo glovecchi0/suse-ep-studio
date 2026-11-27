@@ -1,0 +1,15 @@
+{# Live Terraform log. Needs `stream_url`; app.js connects it to the SSE stream. #}
+<article class="log" data-stream="{{ stream_url }}">
+  <header class="row">
+    <strong>Terraform log <span data-run class="muted"></span></strong>
+    <span>
+      <span data-elapsed class="muted"></span>
+      <span data-state class="badge busy">connecting…</span>
+    </span>
+  </header>
+  <pre data-output tabindex="0"></pre>
+  <footer class="row">
+    <small class="muted" data-step>Waiting for Terraform…</small>
+    <label class="inline"><input type="checkbox" data-follow checked> follow</label>
+  </footer>
+</article>

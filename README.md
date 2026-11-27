@@ -7,7 +7,10 @@ Web front-end (coming) and engine to deploy and destroy
 harvester-cloud, always from the **`main` branch** of the upstream GitHub repo.
 
 **New here?** Follow [docs/getting-started.md](docs/getting-started.md): a full walkthrough with the
-outputs of a real run.
+outputs of a real run. What is stored, and when, is explained in
+[docs/storage-lifecycle.md](docs/storage-lifecycle.md). **Contributing?** Start from
+[docs/repository-structure.md](docs/repository-structure.md): a map of the code, and
+[docs/testing.md](docs/testing.md): what the automated tests check and why.
 
 ## Quick memo
 
@@ -36,7 +39,7 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 # a lab
 studio deploy --tfvars ./lab.tfvars --name test1
 studio show <id>
-studio kubeconfig <id> -o ~/test1.yml
+studio kubeconfig <id>          # writes ./<prefix>-kubeconfig.yml
 studio destroy <id>
 ```
 
@@ -63,6 +66,41 @@ studio init
 # back to defaults
 unset EP_STUDIO_HOME EP_STUDIO_TERRAFORM_BIN EP_STUDIO_MASTER_KEY EP_STUDIO_SOURCE
 ```
+
+## Web UI (step 2)
+
+```bash
+studio web                     # UI + API on http://127.0.0.1:8080 (localhost only, no login yet)
+```
+
+```bash
+scripts/dev-ui.sh              # DEMO mode: fake terraform, no AWS, no costs, data in ~/.ep-studio-dev
+```
+
+Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
+[Pico CSS](https://picocss.com)): everything is Python, no Node.js. Three sections:
+
+| Section | What you do there |
+|---|---|
+| **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
+| **Instances** | list of your labs (auto-refresh); each lab page has URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
+| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`); after submit the same page shows the deploy live |
+
+The Harvester password and join token are generated per lab (never the public example values).
+htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
+it anyway to reach AWS and the lab).
+
+The same features are available as a JSON API (interactive docs at <http://127.0.0.1:8080/docs>):
+
+| Endpoint | Purpose |
+|---|---|
+| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`) |
+| `GET /api/options` | regions, node counts, prefix rule, defaults |
+| `GET/POST /api/deployments` | list / create a lab (returns 202, apply runs in background) |
+| `GET /api/deployments/{id}` | status, outputs, runs |
+| `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
+| `GET /api/deployments/{id}/logs[/stream]` | full log / live log (Server-Sent Events) |
+| `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, Harvester password |
 
 ## Where harvester-cloud lives
 
@@ -107,7 +145,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `studio list [--all]` | your deployments; `--all` includes `destroyed` ones |
 | `studio show ID` | status, prefix, region, commit, last error, outputs (sensitive ones masked), runs |
 | `studio logs ID [--run N]` | full log of the latest run, or of run N (numbers in `show`) |
-| `studio kubeconfig ID -o FILE [--force]` | writes the Harvester kubeconfig to FILE (0600); `--force` overwrites |
+| `studio kubeconfig ID [-o NAME-kubeconfig.yml] [--force]` | **extracts** the Harvester kubeconfig (created by harvester-cloud during the apply, stored encrypted in the archive) to `./<prefix>-kubeconfig.yml`, or to `-o`, whose name **must end with `-kubeconfig.yml`** (mode 0600); `--force` overwrites. See [kubeconfig naming](#kubeconfig-naming-convention) and [storage-lifecycle](docs/storage-lifecycle.md#the-kubeconfig-created-once-extracted-on-demand) |
 | `studio --help`, `studio <command> --help` | help |
 
 ### Deployment statuses
@@ -121,6 +159,19 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `destroy_failed` | destroy failed (archive kept) | `logs`, then `destroy` again |
 | `interrupted` | process died, workdir recovered | `apply` or `destroy` |
 | `destroyed` | everything removed, archive included | visible only with `list --all` |
+
+### Kubeconfig naming convention
+
+Every kubeconfig the Studio hands out is named **`<name>-kubeconfig.yml`**:
+
+- `studio kubeconfig <id>` → `./<prefix>-kubeconfig.yml`;
+- `studio kubeconfig <id> -o ~/labs/demo-kubeconfig.yml` → any path, but the name must end with
+  `-kubeconfig.yml` (otherwise the command refuses);
+- the web UI download → `<prefix>-kubeconfig.yml`.
+
+A kubeconfig gives cluster-admin access, so the convention exists to make one `.gitignore` rule
+(`*-kubeconfig.yml`) enough to keep them out of any repository. Still, prefer keeping them outside
+repositories and delete them after the destroy.
 
 ### tfvars rules
 
@@ -174,12 +225,13 @@ Tests use `tests/fake_terraform.py`, which mimics harvester-cloud on disk (write
 kubeconfig and the state in the cwd, and fails destroy if the `.pem` is missing). They run in a few
 seconds and cost nothing.
 
-## Known limits (step 1)
+## Known limits
 
-- Temporary AWS credentials (`ASIA…`) expire: if they do mid-run, Terraform fails; run
-  `studio creds set` again and retry with `studio apply ID` / `studio destroy ID`.
+- Temporary AWS credentials (`ASIA…`) expire: if they do mid-run, Terraform fails; save fresh ones
+  (`studio creds set --from-env` or the Cloud credentials page) and retry the apply / destroy.
 - The security group allows SSH only from the public IP of the machine running Terraform
   (`icanhazip.com` in harvester-cloud). Fine locally; it will matter when runs move to Kubernetes.
 - No TTL / auto-destroy yet.
-- Code layout: `src/ep_studio/` - `engine.py` (lifecycle), `crypto.py`, `storage.py`, `db.py`,
-  `source.py`, `runner.py`, `cli.py`.
+- Single local user, no login: `studio web` listens on 127.0.0.1 only.
+
+Code layout: see [docs/repository-structure.md](docs/repository-structure.md).
