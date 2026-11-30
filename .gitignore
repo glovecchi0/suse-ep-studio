@@ -25,3 +25,6 @@ dist/
 *.pem
 *.key
 .env
+
+# Claude Code / Claude desktop app local config
+.claude/

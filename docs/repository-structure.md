@@ -39,7 +39,6 @@ suse-ep-studio/
 ├── tests/                pytest suite + a fake terraform
 ├── docs/                 user and contributor documentation
 ├── scripts/              developer helpers (demo mode)
-├── .claude/launch.json   how the Claude desktop app starts the demo server
 ├── pyproject.toml        package metadata, dependencies, `studio` entry point
 ├── .gitignore            keeps secrets and local data out of git
 └── README.md             overview + command / API reference
