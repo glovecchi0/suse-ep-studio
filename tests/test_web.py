@@ -161,3 +161,27 @@ def test_expired_credentials_are_refused_before_terraform(fake_sts, monkeypatch)
             r = client.post(f"/api/deployments/{dep_id}/{action}")
             assert r.status_code == 400 and "credentials rejected" in r.json()["detail"]
         assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "active"
+
+
+def test_ttl_create_extend_and_reaper(client):
+    _with_creds(client)
+    assert client.get("/api/options").json()["defaults"]["ttl"] == "24h"
+    assert client.post("/api/deployments", json={**LAB, "ttl": "never"}).status_code == 400
+    r = client.post("/api/deployments", json={**LAB, "ttl": "8h"})
+    dep_id = r.json()["id"]
+    _wait(client)
+    dep = client.get(f"/api/deployments/{dep_id}").json()
+    assert dep["status"] == "active" and dep["expires_at"]
+
+    r = client.post(f"/api/deployments/{dep_id}/extend", json={"ttl": "24h"})
+    assert r.status_code == 200 and r.json()["expires_at"] > dep["expires_at"]
+
+    # The reaper leaves it alone until it expires, then destroys it as a normal job.
+    reaper = client.app.state.reaper
+    assert reaper.run_once() == []
+    from ep_studio.engine import Engine
+    with Engine(client.app.state.jobs.settings) as e:
+        e.db.update_deployment(dep_id, expires_at="2020-01-01T00:00:00+00:00")
+    assert "TTL expired" in reaper.run_once()[0]
+    _wait(client)
+    assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "destroyed"

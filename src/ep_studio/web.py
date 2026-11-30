@@ -3,6 +3,7 @@
 - Every request builds its own Engine (own DB connection) and closes it.
 - apply/destroy run in background threads: requests return immediately (202)
   and the UI follows progress through the log stream (Server-Sent Events).
+- A background reaper destroys the labs whose TTL has expired (every minute).
 - Listens on 127.0.0.1 by default: single local user, no login yet.
 """
 
@@ -21,7 +22,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import crypto
+from . import crypto, ttl
 from .config import Settings, load_settings
 from .credentials import parse_credentials_text
 from .engine import Engine, StudioError
@@ -50,6 +51,11 @@ class LabIn(BaseModel):
     region: str
     spot_instance: bool = False
     harvester_node_count: int = 1
+    ttl: str = ttl.DEFAULT_TTL
+
+
+class ExtendIn(BaseModel):
+    ttl: str = ttl.DEFAULT_TTL
 
 
 # --- background jobs ------------------------------------------------------
@@ -93,19 +99,62 @@ class Jobs:
             t.join(max(0, deadline - time.monotonic()))
 
 
+class Reaper:
+    """Background thread: every `settings.reaper_interval` seconds, destroy the labs whose TTL has expired.
+
+    The destroys run as normal Jobs, so the UI shows them live like a manual destroy.
+    """
+
+    def __init__(self, settings: Settings, jobs: Jobs) -> None:
+        self.settings = settings
+        self.jobs = jobs
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def run_once(self) -> list[str]:
+        def start(deployment_id: str) -> None:
+            try:
+                self.jobs.start(deployment_id, "destroy")
+            except StudioError as exc:  # busy: picked up next time
+                log.info("reaper: %s", exc)
+
+        with Engine(self.settings) as e:
+            messages = e.reap(start)
+        for message in messages:
+            log.warning("reaper: %s", message)
+        return messages
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.settings.reaper_interval):
+            try:
+                self.run_once()
+            except Exception:  # never let the reaper die
+                log.exception("reaper failed")
+
+    def start(self) -> None:
+        if self.settings.reaper_interval > 0 and self._thread is None:
+            self._thread = threading.Thread(target=self._loop, name="ttl-reaper", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
 # --- helpers --------------------------------------------------------------
 
 
 def _deployment_json(row) -> dict:
     return {
         k: row[k]
-        for k in ("id", "name", "status", "prefix", "region", "source_commit", "last_error", "created_at", "updated_at")
+        for k in ("id", "name", "status", "prefix", "region", "source_commit", "last_error", "expires_at",
+                  "created_at", "updated_at")
     }
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     jobs = Jobs(settings)
+    reaper = Reaper(settings, jobs)
 
     @contextmanager
     def engine() -> Iterator[Engine]:
@@ -126,10 +175,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with engine() as e:
             for msg in e.recover():
                 log.warning("recover: %s", msg)
+        reaper.start()
         yield
+        reaper.stop()
 
     app = FastAPI(title="SUSE EP Studio", version="0.2.0", lifespan=lifespan)
     app.state.jobs = jobs
+    app.state.reaper = reaper
 
     @app.exception_handler(StudioError)
     def studio_error(_request, exc: StudioError):
@@ -176,7 +228,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "regions": list(REGIONS),
             "node_counts": list(NODE_COUNTS),
             "prefix_pattern": PREFIX_RE.pattern,
-            "defaults": {"region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1},
+            "defaults": {"region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
+                         "ttl": ttl.DEFAULT_TTL},
+            "ttl_choices": list(ttl.UI_CHOICES),
+            "ttl_max_days": ttl.MAX_TTL.days,
         }
 
     # --- deployments ------------------------------------------------------
@@ -191,7 +246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count)
         with engine() as e:
             e.require_valid_aws_credentials()  # fail before creating a deployment
-            dep_id = e.create_lab(spec, name=(body.name or "").strip() or None)
+            dep_id = e.create_lab(spec, name=(body.name or "").strip() or None, ttl_value=body.ttl)
         jobs.start(dep_id, "apply")
         return {"id": dep_id}
 
@@ -226,6 +281,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 e.require_valid_aws_credentials()
         jobs.start(dep_id, "destroy")
         return {"id": dep_id}
+
+    @app.post("/api/deployments/{dep_id}/extend")
+    def extend_deployment(dep_id: str, body: ExtendIn):
+        with engine() as e:
+            expiry = e.extend(dep_id, body.ttl)
+        return {"id": dep_id, "expires_at": expiry}
 
     @app.get("/api/deployments/{dep_id}/secrets")
     def get_secrets(dep_id: str):

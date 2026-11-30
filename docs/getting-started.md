@@ -109,7 +109,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/studio deploy --tfvars ~/suse/harvester-cl
 The first line gives you the deployment **id**, write it down:
 
 ```
-Deployment hc-426d1b81 created, running terraform apply...
+Deployment hc-426d1b81 created (auto-destroy at 2026-11-27T16:53:07+00:00, in 1d 0h; 'studio extend hc-426d1b81 --ttl 24h' to keep it longer), running terraform apply...
 $ terraform init -no-color
 ...
 ```
@@ -221,6 +221,12 @@ Run numbers (`#5`) are global across all deployments, so they do not start from 
 ## 6. Destroy
 
 On-demand instances cost money every hour: destroy the lab as soon as you are done.
+
+If you forget, the Studio destroys it for you when its **TTL** ends: **24 hours** after the deploy by
+default. Need the lab longer? Deploy it with a longer TTL (`--ttl 3d`) or extend it
+(`studio extend hc-426d1b81 --ttl 24h`). The automatic destroy runs while `studio web` is running, or
+when you run `studio reap`, and needs valid AWS credentials at that moment (see
+[Auto-destroy](../README.md#auto-destroy-ttl)).
 
 ```bash
 cd ~/suse/suse-ep-studio && .venv/bin/studio destroy hc-426d1b81

@@ -3,7 +3,8 @@
 {% block content %}
 <p><a href="/instances">← Instances</a></p>
 
-<div id="summary" hx-get="/instances/{{ dep.id }}/summary" hx-trigger="deployment-finished from:body">
+<div id="summary" hx-get="/instances/{{ dep.id }}/summary" hx-trigger="deployment-finished from:body"
+     data-watch-runs data-dep-id="{{ dep.id }}" data-last-run="{{ runs[-1].id if runs else 0 }}">
   {% include "_instance_summary.html" %}
 </div>
 

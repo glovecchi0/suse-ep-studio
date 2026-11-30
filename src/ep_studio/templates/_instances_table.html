@@ -1,8 +1,12 @@
 {% if deployments %}
+{% for d in deployments if d.status not in ('destroyed', 'destroying') and ttl_soon(d.expires_at) %}
+  <p class="notice warn"><strong>{{ d.name }}</strong> will be destroyed automatically in {{ ttl_remaining(d.expires_at) }}.
+    <a href="/instances/{{ d.id }}">Extend it</a> to keep it.</p>
+{% endfor %}
 <div class="overflow-auto">
 <table class="striped">
   <thead>
-    <tr><th>Name</th><th>Status</th><th>Prefix</th><th>Region</th><th>Harvester</th><th>Created</th></tr>
+    <tr><th>Name</th><th>Status</th><th>Prefix</th><th>Region</th><th>Auto-destroy</th><th>Harvester</th><th>Created</th></tr>
   </thead>
   <tbody>
   {% for d in deployments %}
@@ -11,6 +15,16 @@
       <td><span class="badge {{ badge(d.status) }}">{{ d.status }}</span></td>
       <td><code>{{ d.prefix }}</code></td>
       <td>{{ d.region }}</td>
+      <td>
+        {% if d.status in ('destroyed', 'destroying') %}<span class="muted">-</span>
+        {% elif not d.expires_at %}<span class="muted" title="Created before TTLs existed: never destroyed automatically">no TTL</span>
+        {% else %}
+          <span class="{{ 'bad' if ttl_expired(d.expires_at) else ('warn' if ttl_soon(d.expires_at) else '') }}" title="{{ d.expires_at }}">
+            {% if ttl_expired(d.expires_at) %}expired{% else %}in {{ ttl_remaining(d.expires_at) }}{% endif %}</span>
+          <button class="outline secondary small" title="Postpone the automatic destroy by 24h"
+                  hx-post="/instances/{{ d.id }}/extend" hx-vals='{"ttl": "24h"}' hx-swap="none">+24h</button>
+        {% endif %}
+      </td>
       <td>{% if d.outputs.harvester_url %}<a href="{{ d.outputs.harvester_url }}" target="_blank" rel="noopener">open ↗</a>{% else %}<span class="muted">-</span>{% endif %}</td>
       <td title="{{ d.created_at }}">{{ d.created_at | ago }}</td>
     </tr>

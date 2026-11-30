@@ -9,6 +9,16 @@
 {% if dep.last_error %}
   <p class="notice bad">{{ dep.last_error }}</p>
 {% endif %}
+{% if dep.status not in ('destroyed', 'destroying') and not busy %}
+  {% if ttl_expired(dep.expires_at) and dep.status == 'destroy_failed' %}
+    <p class="notice warn">TTL expired, but the last destroy failed: the Studio does not retry it automatically.
+      Check the log below, then destroy it by hand.</p>
+  {% elif ttl_expired(dep.expires_at) and not dep.last_error %}
+    <p class="notice warn">TTL expired: this lab will be destroyed automatically within a minute.</p>
+  {% elif ttl_soon(dep.expires_at) %}
+    <p class="notice warn">This lab will be destroyed automatically in {{ ttl_remaining(dep.expires_at) }}. Extend it to keep it.</p>
+  {% endif %}
+{% endif %}
 
 <div class="grid">
   <article>
@@ -32,6 +42,19 @@
     {% if has_kubeconfig %}
       <p><a href="/api/deployments/{{ dep.id }}/kubeconfig" role="button" class="outline" download>Download kubeconfig</a><br>
       <small class="muted">Saved as <code>{{ dep.prefix }}-kubeconfig.yml</code>: cluster-admin access, keep it private.</small></p>
+    {% endif %}
+    {% if dep.status not in ('destroyed', 'destroying') %}
+      <p>
+        {% if dep.expires_at %}Auto-destroy {% if ttl_expired(dep.expires_at) %}<strong class="bad">expired</strong>{% else %}in <strong>{{ ttl_remaining(dep.expires_at) }}</strong>{% endif %}
+          <small class="muted">({{ dep.expires_at }})</small>
+        {% else %}<span class="muted">No automatic destroy (created before TTLs existed).</span>{% endif %}
+      </p>
+      <form class="ttl-form" hx-post="/instances/{{ dep.id }}/extend" hx-target="#summary" hx-disabled-elt="find button">
+        <select name="ttl" aria-label="Time to add">
+          {% for c in ttl_choices %}<option value="{{ c }}" {% if c == ttl_default %}selected{% endif %}>+{{ c }}</option>{% endfor %}
+        </select>
+        <button class="outline secondary">{% if dep.expires_at %}Extend{% else %}Set TTL{% endif %}</button>
+      </form>
     {% endif %}
     {% if busy %}
       <p aria-busy="true">Terraform is running…</p>

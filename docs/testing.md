@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-50 passed in 7.78s
+73 passed in 9.68s
 ```
 
 Useful variants:
@@ -97,6 +97,14 @@ the code paths the tests check.
 | `test_tampering_is_detected` | changing one bit of an archive makes decryption fail |
 | `test_master_key_file_is_private_and_not_overwritten` | the master key file is 0600 and `studio init` never replaces an existing key |
 
+### `test_ttl.py`: TTL arithmetic
+
+| Test | Checks that… |
+|---|---|
+| `test_parse_valid` / `test_parse_invalid` | `90m`, `8h`, `3d`, `30d` are accepted; empty, no unit, weeks, zero, negative, over 30 days, decimals are refused |
+| `test_extend_adds_to_current_expiry_or_to_now` | extend adds to the current expiry, starts from now if expired or unset, never goes beyond 30 days |
+| `test_remaining_and_warnings` | the "expires in" text (`45m`, `2h 15m`, `3d 4h`, `expired`, `no TTL`) and the one-hour warning |
+
 ### `test_engine.py`: the deployment lifecycle
 
 | Test | Checks that… |
@@ -115,6 +123,10 @@ the code paths the tests check.
 | `test_missing_credentials` | nothing starts without AWS credentials |
 | `test_users_are_isolated` | a user can neither list nor destroy another user's deployment |
 | `test_credentials_check_states` | the credentials check returns `missing`, `valid`, `rejected` (expired) and `unchecked` (check disabled) |
+| `test_new_deployment_gets_ttl_and_old_databases_are_migrated` | a new lab expires after 24h (or the chosen TTL), a bad TTL is refused, an old database gets the new column and its labs no TTL |
+| `test_extend` | extend moves the expiry later; bad TTL refused; a destroyed lab cannot be extended |
+| `test_reap_destroys_only_expired_labs` | the reaper destroys expired active and never-applied labs, leaves `destroy_failed` to a human and does not touch the others |
+| `test_reap_waits_for_valid_credentials` | with expired AWS credentials the reaper starts nothing and records why; with fresh ones the next run destroys the lab |
 | `test_expired_credentials_stop_apply_and_destroy_before_terraform` | with expired credentials apply and destroy stop before Terraform: same status, archive kept, no new run, reason recorded; with fresh ones the destroy works |
 
 ### `test_cli.py`: the `studio` command
@@ -126,6 +138,7 @@ the code paths the tests check.
 | `test_creds_from_profile` | `creds set --profile` reads `~/.aws/credentials`; unknown profile is an error |
 | `test_kubeconfig_naming_convention` | `studio kubeconfig` writes `<prefix>-kubeconfig.yml` (0600), refuses names not ending with `-kubeconfig.yml`, needs `--force` to overwrite |
 | `test_from_env_without_variables` | a clear error when the variables are not set in the shell |
+| `test_ttl_commands` | `deploy --ttl`, `EXPIRES IN` in `list`, `extend`, `reap` (nothing to do, then destroys an expired lab), bad and too long TTLs |
 | `test_creds_status_and_deploy_with_expired_credentials` | `creds status` shows valid / `REJECTED` (exit code 1); `deploy` with expired credentials creates nothing |
 
 ### `test_web.py`: the JSON API
@@ -142,6 +155,7 @@ the code paths the tests check.
 | `test_two_labs_in_parallel` | two labs deploy at the same time; a third with a used prefix is refused |
 | `test_failed_apply_then_retry` | failed apply visible with its error and log; retry through the API works |
 | `test_unknown_deployment` | unknown ids return 404 |
+| `test_ttl_create_extend_and_reaper` | `ttl` in create (bad value → 400), `extend` endpoint, the web reaper destroys only after expiry, as a normal job |
 | `test_expired_credentials_are_refused_before_terraform` | `GET /api/credentials?check=true` reports the state; with expired credentials create, apply and destroy return 400 and change nothing |
 
 ### `test_ui.py`: the web pages
@@ -155,6 +169,7 @@ the code paths the tests check.
 | `test_create_follow_and_destroy` | create → lab page with URL, kubeconfig and password → destroy refused with a wrong confirmation, accepted with the right id → page shows `destroyed` |
 | `test_retry_button_after_failure` | after a failed apply the Retry button appears and works |
 | `test_stream_after_waits_for_the_new_run` | after clicking Destroy, the live log follows the new destroy run, not the old apply |
+| `test_ttl_in_pages` | TTL choice in the Create form, *Auto-destroy* column and **+24h** in the list, Extend on the lab page, "expired" notices |
 | `test_credentials_badge_and_expired_credentials` | the top-bar badge and the credentials page show none / valid / expired; with expired credentials Create shows the error and Destroy is refused |
 
 ## Regression tests

@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from datetime import UTC, timedelta
 
 import pytest
 
@@ -199,3 +200,83 @@ def test_expired_credentials_stop_apply_and_destroy_before_terraform(fake_sts, t
         assert e.get(dep_id)["last_error"] is None
     finally:
         e.close()
+
+
+# --- TTL / auto-destroy -------------------------------------------------------
+
+
+def _expire(engine, dep_id):
+    engine.db.update_deployment(dep_id, expires_at="2020-01-01T00:00:00+00:00")
+
+
+def test_new_deployment_gets_ttl_and_old_databases_are_migrated(engine, settings, tfvars):
+    from datetime import datetime
+
+    dep_id = engine.create_deployment(tfvars("lab1"))
+    left = datetime.fromisoformat(engine.get(dep_id)["expires_at"]) - datetime.now(UTC)
+    assert timedelta(hours=23, minutes=59) < left <= timedelta(hours=24)
+    custom = engine.create_deployment(tfvars("lab2"), ttl_value="3d")
+    left = datetime.fromisoformat(engine.get(custom)["expires_at"]) - datetime.now(UTC)
+    assert timedelta(days=2, hours=23) < left <= timedelta(days=3)
+    with pytest.raises(StudioError, match="invalid TTL"):
+        engine.create_deployment(tfvars("lab3"), ttl_value="forever")
+
+    # A database from before the TTL existed: the column is added, existing labs get no TTL.
+    engine.db.conn.execute("ALTER TABLE deployments DROP COLUMN expires_at")
+    with Engine(settings) as e:
+        assert all(r["expires_at"] is None for r in e.list())
+
+
+def test_extend(engine, tfvars):
+    dep_id = engine.create_deployment(tfvars("lab1"))
+    before = engine.get(dep_id)["expires_at"]
+    after = engine.extend(dep_id, "8h")
+    assert after > before and engine.get(dep_id)["expires_at"] == after
+    with pytest.raises(StudioError, match="invalid TTL"):
+        engine.extend(dep_id, "nope")
+    engine.destroy(dep_id)  # never applied: instant
+    with pytest.raises(StudioError, match="destroyed"):
+        engine.extend(dep_id, "8h")
+
+
+def test_reap_destroys_only_expired_labs(engine, tfvars, monkeypatch):
+    keep = engine.create_deployment(tfvars("keep"))
+    gone = engine.create_deployment(tfvars("gone"))
+    never_applied = engine.create_deployment(tfvars("pending"))
+    broken = engine.create_deployment(tfvars("broken"))
+    for dep_id in (keep, gone, broken):
+        assert engine.apply(dep_id) == "active"
+    monkeypatch.setenv("FAKE_TF_FAIL_DESTROY", "1")
+    assert engine.destroy(broken) == "destroy_failed"
+    monkeypatch.delenv("FAKE_TF_FAIL_DESTROY")
+    for dep_id in (gone, never_applied, broken):
+        _expire(engine, dep_id)
+
+    started = []
+    messages = engine.reap(lambda dep_id: started.append((dep_id, engine.destroy(dep_id))))
+    # Expired active and pending labs are destroyed; destroy_failed is left to a human; the others are untouched.
+    assert sorted(started) == sorted([(gone, "destroyed"), (never_applied, "destroyed")])
+    assert len(messages) == 2 and all("TTL expired" in m for m in messages)
+    assert engine.get(keep)["status"] == "active"
+    assert engine.get(broken)["status"] == "destroy_failed"
+    assert engine.reap(lambda dep_id: started.append(dep_id)) == []  # nothing left to do
+
+
+def test_reap_waits_for_valid_credentials(fake_sts, tfvars, monkeypatch):
+    with Engine(fake_sts) as e:
+        e.set_aws_credentials("AKIAFAKEFAKEFAKE", "fake-secret-value")
+        dep_id = e.create_deployment(tfvars("lab1"))
+        assert e.apply(dep_id) == "active"
+        _expire(e, dep_id)
+
+        monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+        started = []
+        messages = e.reap(started.append)
+        assert started == [] and "waiting for valid AWS credentials" in messages[0]
+        dep = e.get(dep_id)
+        assert dep["status"] == "active" and "TTL expired" in dep["last_error"]
+
+        # Fresh credentials: the next reap destroys it.
+        monkeypatch.delenv("FAKE_AWS_REJECT")
+        e.reap(e.destroy)
+        assert e.get(dep_id)["status"] == "destroyed"

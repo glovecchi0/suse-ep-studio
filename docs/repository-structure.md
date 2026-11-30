@@ -60,6 +60,7 @@ archives), `~/.ep-studio-dev/` (demo mode data), `.venv/` (Python virtualenv).
 | `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`. Every query is scoped by `user_id`. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
 | `source.py` | Gets harvester-cloud (`main`) into a workdir: cached git clone + `git archive` of `modules/` and `projects/`. | change what is copied from upstream |
 | `runner.py` | Runs `terraform` as a subprocess with a clean environment (only the user's AWS credentials), streams every line to the log, handles Ctrl-C gracefully. | change how Terraform is invoked |
+| `ttl.py` | Time to live of a lab: parsing `24h` / `3d`, expiry and extend arithmetic, "expires in" text. Pure functions, no I/O | change the TTL rules or the UI choices |
 | `lab.py` | The simplified lab used by the UI: the 4 inputs (`LabSpec`), their validation, the allowed regions and node counts, tfvars generation and the generated Harvester password/token. | add or change a UI input |
 | `credentials.py` | Parses AWS credentials pasted from the AWS access portal (env-variables, credentials-file or PowerShell format). | support another credentials format |
 | `config.py` | `Settings`: all paths under `~/.ep-studio` and the `EP_STUDIO_*` environment variables. | add a setting or a path |
@@ -78,7 +79,7 @@ archives), `~/.ep-studio-dev/` (demo mode data), `.venv/` (Python virtualenv).
 | File | Role |
 |---|---|
 | `cli.py` | The `studio` command (`argparse`). One `cmd_*` function per subcommand; `build_parser` lists them all. Also enforces the `<name>-kubeconfig.yml` naming convention. |
-| `web.py` | FastAPI application (`create_app`). JSON API under `/api/...`, the `Jobs` class that runs apply/destroy in background threads, and `_log_events`, the Server-Sent Events log stream (tails the live log, then finishes from the encrypted one). Started by `studio web`. |
+| `web.py` | FastAPI application (`create_app`). JSON API under `/api/...`, the `Jobs` class that runs apply/destroy in background threads, the `Reaper` thread that destroys labs whose TTL expired (every minute), and `_log_events`, the Server-Sent Events log stream (tails the live log, then finishes from the encrypted one). Started by `studio web`. |
 | `ui.py` | The HTML pages: `/credentials`, `/instances`, `/instances/{id}`, `/create`. Calls the engine directly and reuses `Jobs` from `web.py`. Some routes (`/instances/table`, `/instances/{id}/summary`, `/instances/{id}/secrets`, the POSTs) return page fragments that HTMX swaps in place. |
 
 ### `templates/`: the web pages (Jinja2)
@@ -115,8 +116,9 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | `fake_terraform.py` | **Not a test**: a stand-in for the `terraform` binary that mimics harvester-cloud on disk (writes the state, the `.pem` and the kubeconfig in the workdir, refuses to destroy without the `.pem`). `FAKE_TF_FAIL_APPLY`, `FAKE_TF_FAIL_DESTROY` simulate failures; `FAKE_TF_DELAY` makes runs slow and chatty for UI work. |
 | `conftest.py` | Shared fixtures: temporary `EP_STUDIO_HOME`, a fake harvester-cloud checkout, the fake terraform wrapper, an engine with credentials. |
 | `test_crypto.py` | encryption round trip, tamper detection, master key file |
-| `test_engine.py` | the lifecycle: deploy/destroy from the archive, failures and retries, locks, crash recovery, tfvars rules, user isolation |
-| `test_cli.py` | credentials from env/profile (long session tokens), STS verification, kubeconfig naming |
+| `test_engine.py` | the lifecycle: deploy/destroy from the archive, failures and retries, locks, crash recovery, tfvars rules, user isolation, credentials check, TTL and reaper |
+| `test_cli.py` | credentials from env/profile (long session tokens), STS verification, kubeconfig naming, TTL commands |
+| `test_ttl.py` | TTL parsing and expiry arithmetic |
 | `test_web.py` | JSON API: credentials, validation, full lifecycle with the log stream, two labs in parallel |
 | `test_ui.py` | HTML pages and forms, destroy confirmation, retry button, log stream after an action |
 

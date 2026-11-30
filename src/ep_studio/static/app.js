@@ -87,6 +87,24 @@
     }
   });
 
-  document.addEventListener("DOMContentLoaded", function () { initLogViewers(document); });
+  // Lab page: notice operations started elsewhere (TTL auto-destroy, another tab, the CLI).
+  // Every 10 s, if the lab has a run newer than the page knows, reload following it live.
+  function watchForNewRuns() {
+    var el = document.querySelector("[data-watch-runs]");
+    if (!el) return;
+    var known = Number(el.dataset.lastRun || 0);
+    setInterval(function () {
+      fetch("/api/deployments/" + el.dataset.depId)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.runs.length) return;
+          var newest = d.runs[d.runs.length - 1].id;
+          if (newest > known) window.location.href = "/instances/" + el.dataset.depId + "?follow=" + known;
+        })
+        .catch(function () {});
+    }, 10000);
+  }
+
+  document.addEventListener("DOMContentLoaded", function () { initLogViewers(document); watchForNewRuns(); });
   document.addEventListener("htmx:afterSettle", function (e) { initLogViewers(e.detail.elt); });
 })();

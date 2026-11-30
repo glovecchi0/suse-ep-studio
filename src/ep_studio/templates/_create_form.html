@@ -37,6 +37,14 @@
       </fieldset>
     </div>
     <label>
+      Auto-destroy after
+      <select name="ttl">
+        {% for c in ttl_choices %}<option value="{{ c }}" {% if c == values.ttl %}selected{% endif %}>{{ c }}{% if c == ttl_default %} (default){% endif %}</option>{% endfor %}
+      </select>
+      <small>The lab is destroyed automatically when this time is over, counted from now (the deploy takes ~25 min).
+        Need it longer? Pick a longer time here, or extend it later from the lab page.</small>
+    </label>
+    <label>
       Name <small class="muted">(optional)</small>
       <input name="name" value="{{ values.name }}" maxlength="40" placeholder="defaults to the prefix">
     </label>

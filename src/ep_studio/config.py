@@ -26,6 +26,8 @@ class Settings:
     # Check AWS credentials with STS (aws CLI) when saving them and before every apply/destroy.
     # Disabled by EP_STUDIO_SKIP_CREDS_VERIFY=1 (tests, demo mode).
     verify_credentials: bool = True
+    # Seconds between two TTL checks of `studio web` (destroys expired labs). 0 disables the reaper.
+    reaper_interval: int = 60
 
     @property
     def db_path(self) -> Path:
@@ -68,4 +70,5 @@ def load_settings() -> Settings:
         terraform_bin=os.environ.get("EP_STUDIO_TERRAFORM_BIN", "terraform"),
         source=os.environ.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
         verify_credentials=not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"),
+        reaper_interval=int(os.environ.get("EP_STUDIO_REAPER_INTERVAL", "60")),
     )

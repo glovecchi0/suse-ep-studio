@@ -121,3 +121,26 @@ def test_credentials_badge_and_expired_credentials(fake_sts, monkeypatch):
         assert "credentials expired" in client.get("/credentials/badge").text
         assert "AWS rejects them" in client.get("/credentials/badge?long=1").text
         assert ">active<" in client.get(f"/instances/{dep_id}/summary").text
+
+
+def test_ttl_in_pages(client):
+    page = client.get("/create").text
+    assert 'name="ttl"' in page and "24h (default)" in page
+    dep_id = _create(client, ttl="4h")
+
+    table = client.get("/instances/table").text
+    assert "Auto-destroy" in table and ("in 3h 59m" in table or "in 4h 0m" in table)
+    assert f'hx-post="/instances/{dep_id}/extend"' in table
+
+    summary = client.get(f"/instances/{dep_id}/summary").text
+    assert "Auto-destroy in" in summary and "Extend" in summary
+    r = client.post(f"/instances/{dep_id}/extend", data={"ttl": "24h"})
+    assert r.status_code == 200 and r.headers["HX-Trigger"] == "lab-extended"
+    assert "in <strong>1d 3h" in r.text or "in <strong>1d 4h" in r.text  # 4h + 24h, give or take a second
+
+    from ep_studio.engine import Engine
+    with Engine(client.jobs.settings) as e:
+        e.db.update_deployment(dep_id, expires_at="2020-01-01T00:00:00+00:00")
+    summary = client.get(f"/instances/{dep_id}/summary").text
+    assert "destroyed automatically within a minute" in summary
+    assert "expired</span>" in client.get("/instances/table").text

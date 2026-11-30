@@ -26,13 +26,13 @@ import subprocess
 import tarfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from . import crypto
+from . import crypto, ttl
 from .config import Settings
 from .db import LOCAL_USER_ID, Database
 from .lab import LabSpec, build_tfvars, generate_secret, read_lab_secrets
@@ -41,6 +41,10 @@ from .source import prepare_source
 from .storage import LocalStorage, Storage
 
 PROVIDER = "aws"
+
+# Statuses the TTL reaper destroys automatically. Not destroy_failed: a destroy that failed for a
+# reason other than credentials needs a human to read the log first (the UI shows it).
+REAPABLE_STATUSES = ("pending", "active", "failed", "interrupted")
 
 # Serialises workdir preparation + `terraform init` across threads (web UI jobs).
 _PREPARE_LOCK = threading.Lock()
@@ -331,9 +335,16 @@ class Engine:
 
     # --- public operations -------------------------------------------------
 
-    def create_deployment(self, tfvars_text: str, name: str | None = None) -> str:
-        """Register a new deployment (no cloud resources yet). Returns its id."""
+    def create_deployment(self, tfvars_text: str, name: str | None = None, ttl_value: str = ttl.DEFAULT_TTL) -> str:
+        """Register a new deployment (no cloud resources yet). Returns its id.
+
+        ttl_value: time to live (e.g. "24h"); after it the lab is destroyed automatically.
+        """
         self._aws_env()  # fail early if credentials are missing
+        try:
+            expiry = ttl.expires_at(ttl_value)
+        except ttl.TTLError as exc:
+            raise StudioError(str(exc)) from exc
         prefix, region = parse_tfvars(tfvars_text)
         clash = self.db.find_live_by_prefix(self.user_id, prefix, region)
         if clash is not None:
@@ -353,6 +364,7 @@ class Engine:
             status="pending",
             source_ref=self.settings.source_ref,
             wrapped_dek=wrapped,
+            expires_at=expiry,
         )
         dep = self._get(deployment_id)
         self.storage.put(
@@ -361,10 +373,55 @@ class Engine:
         )
         return deployment_id
 
-    def create_lab(self, spec: LabSpec, name: str | None = None) -> str:
+    def create_lab(self, spec: LabSpec, name: str | None = None, ttl_value: str = ttl.DEFAULT_TTL) -> str:
         """Register a deployment from the 4 UI inputs; Harvester password and token are generated."""
         tfvars = build_tfvars(spec, harvester_password=generate_secret(), join_token=generate_secret())
-        return self.create_deployment(tfvars, name=name)
+        return self.create_deployment(tfvars, name=name, ttl_value=ttl_value)
+
+    # --- TTL -------------------------------------------------------------------
+
+    def extend(self, deployment_id: str, ttl_value: str) -> str:
+        """Push the automatic destroy `ttl_value` later (from now if already expired). Returns the new expiry."""
+        dep = self._get(deployment_id)
+        if dep["status"] in ("destroyed", "destroying"):
+            raise StudioError(f"deployment {deployment_id} is {dep['status']}")
+        try:
+            expiry = ttl.extended(dep["expires_at"], ttl_value)
+        except ttl.TTLError as exc:
+            raise StudioError(str(exc)) from exc
+        self.db.update_deployment(deployment_id, expires_at=expiry)
+        return expiry
+
+    def expired_deployments(self) -> list[sqlite3.Row]:
+        return self.db.expired_deployments(self.user_id, ttl.now().isoformat(), REAPABLE_STATUSES)
+
+    def reap(self, start_destroy: Callable[[str], object]) -> list[str]:
+        """Destroy the labs whose TTL has expired. Returns one message per lab handled.
+
+        start_destroy(deployment_id) runs the destroy: synchronously for `studio reap`,
+        as a background job for the web reaper. Labs busy with another operation are
+        skipped and picked up next time. If AWS rejects the credentials, nothing is started:
+        the reason is recorded on each lab and the destroy runs on a later call, after
+        fresh credentials are saved.
+        """
+        rows = [r for r in self.expired_deployments() if r["lock_pid"] is None]
+        messages: list[str] = []
+        if any(r["archive_key"] for r in rows):  # never-applied labs need no AWS call
+            state, message = self.check_aws_credentials()
+            if state in ("missing", "rejected"):
+                error = (
+                    "TTL expired: automatic destroy waiting for valid AWS credentials. Save fresh ones "
+                    f"and it will run automatically. AWS said: {message}"
+                )
+                for r in rows:
+                    if r["archive_key"]:
+                        self.db.update_deployment(r["id"], last_error=error)
+                        messages.append(f"{r['id']}: TTL expired, waiting for valid AWS credentials")
+                rows = [r for r in rows if not r["archive_key"]]
+        for r in rows:
+            messages.append(f"{r['id']}: TTL expired ({r['expires_at']}), destroying")
+            start_destroy(r["id"])
+        return messages
 
     def _tfvars(self, dep: sqlite3.Row) -> bytes:
         return crypto.decrypt(

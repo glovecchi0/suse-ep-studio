@@ -113,3 +113,34 @@ def test_creds_status_and_deploy_with_expired_credentials(fake_sts, tfvars, tmp_
     e = Engine(fake_sts)
     assert e.list(include_destroyed=True) == []
     e.close()
+
+
+def test_ttl_commands(settings, tfvars, tmp_path, capsys):
+    with Engine(settings) as e:
+        e.set_aws_credentials("AKIAFAKEFAKEFAKE", "fake-secret-value")
+    lab = tmp_path / "lab.tfvars"
+    lab.write_text(tfvars("lab1"))
+    assert main(["deploy", "--tfvars", str(lab), "--ttl", "8h"]) == 0
+    out = capsys.readouterr().out
+    dep_id = out.split("Deployment ")[1].split()[0]
+    assert "auto-destroy at" in out and "studio extend" in out
+
+    assert main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "EXPIRES IN" in out and ("7h 59m" in out or "8h 0m" in out)
+
+    assert main(["extend", dep_id, "--ttl", "1d"]) == 0
+    out = capsys.readouterr().out
+    assert "(in 1d 7h" in out or "(in 1d 8h" in out  # 8h left + 1d, give or take a second
+    assert main(["extend", dep_id, "--ttl", "forever"]) == 2
+    assert "invalid TTL" in capsys.readouterr().err
+
+    assert main(["reap"]) == 0
+    assert "No expired labs." in capsys.readouterr().out
+    with Engine(settings) as e:
+        e.db.update_deployment(dep_id, expires_at="2020-01-01T00:00:00+00:00")
+    assert main(["reap"]) == 0
+    out = capsys.readouterr().out
+    assert f"{dep_id}: TTL expired" in out and f"{dep_id}: destroyed" in out
+    assert main(["deploy", "--tfvars", str(lab), "--ttl", "31d"]) == 2
+    assert "longer than the maximum" in capsys.readouterr().err

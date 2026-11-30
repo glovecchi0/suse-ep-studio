@@ -13,6 +13,7 @@
   --ok: #1e8f5a;
   --bad: #c0392b;
   --busy: #2563eb;
+  --warn: #b45309;
   --muted: #6b7280;
 }
 
@@ -57,3 +58,10 @@ article.log pre {
   white-space: pre-wrap; word-break: break-word; border-radius: 0;
 }
 article.log [data-step] { font-family: var(--pico-font-family-monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 75%; }
+
+/* TTL / auto-destroy */
+.warn { color: var(--warn); }
+.notice.warn { border-color: var(--warn); background: rgba(180, 83, 9, 0.08); }
+.ttl-form { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0; }
+.ttl-form select, .ttl-form button { width: auto; margin-bottom: 0; }
+button.small { padding: 0.1rem 0.5rem; font-size: 0.8rem; margin: 0; }

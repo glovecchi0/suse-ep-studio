@@ -37,9 +37,11 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 
 ```bash
 # a lab
-studio deploy --tfvars ./lab.tfvars --name test1
+studio deploy --tfvars ./lab.tfvars --name test1     # destroyed automatically after 24h
+studio deploy --tfvars ./lab.tfvars --ttl 3d         # need it longer? set a longer TTL
 studio show <id>
 studio kubeconfig <id>          # writes ./<prefix>-kubeconfig.yml
+studio extend <id> --ttl 24h    # postpone the automatic destroy
 studio destroy <id>
 ```
 
@@ -54,6 +56,7 @@ Nothing needs to be exported for normal use: the defaults are right.
 | `EP_STUDIO_HOME` | `~/.ep-studio` | to keep Studio data somewhere else (e.g. a second, separate environment) |
 | `EP_STUDIO_TERRAFORM_BIN` | `terraform` | if `terraform` is not in your `PATH`, or to use a specific version |
 | `EP_STUDIO_MASTER_KEY` | (unset) | base64 master key instead of `master.key`. Meant for Kubernetes (from a Secret) |
+| `EP_STUDIO_REAPER_INTERVAL` | `60` | seconds between two TTL checks of `studio web`; `0` disables automatic destroys (see [Auto-destroy](#auto-destroy-ttl)) |
 | `EP_STUDIO_SOURCE` | `https://github.com/rancher/harvester-cloud.git` | **tests only**: a local folder with `modules/` and `projects/`. Do not set it for real labs |
 
 ```bash
@@ -83,8 +86,8 @@ Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 | Section | What you do there |
 |---|---|
 | **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
-| **Instances** | list of your labs (auto-refresh); each lab page has URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
-| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`); after submit the same page shows the deploy live |
+| **Instances** | list of your labs (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
+| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)); after submit the same page shows the deploy live |
 
 The Harvester password and join token are generated per lab (never the public example values).
 htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
@@ -96,7 +99,8 @@ The same features are available as a JSON API (interactive docs at <http://127.0
 |---|---|
 | `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
 | `GET /api/options` | regions, node counts, prefix rule, defaults |
-| `GET/POST /api/deployments` | list / create a lab (returns 202, apply runs in background) |
+| `GET/POST /api/deployments` | list / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`) |
+| `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
 | `GET /api/deployments/{id}/logs[/stream]` | full log / live log (Server-Sent Events) |
@@ -133,7 +137,9 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 
 | Command | What it does |
 |---|---|
-| `studio deploy --tfvars FILE [--name NAME]` | creates a **new** deployment (new id) and runs `init` + `apply` with live logs |
+| `studio deploy --tfvars FILE [--name NAME] [--ttl 24h]` | creates a **new** deployment (new id) and runs `init` + `apply` with live logs. Destroyed automatically after `--ttl` (default `24h`) |
+| `studio extend ID [--ttl 24h]` | postpones the automatic destroy by `--ttl` (from now if already expired) |
+| `studio reap [-v]` | destroys **now** the labs whose TTL has expired (`studio web` does it every minute; use this without the web UI, e.g. from cron) |
 | `studio apply ID` | re-runs `init` + `apply` on an **existing** deployment (after an error, Ctrl-C, `interrupted`) |
 | `studio destroy ID [--yes]` | `destroy` from the saved workdir; without `--yes` asks you to type the id. On success the archive is deleted |
 | `studio recover` | saves workdirs left by a crash and releases stale locks (also runs automatically on every command) |
@@ -142,7 +148,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 
 | Command | What it does |
 |---|---|
-| `studio list [--all]` | your deployments; `--all` includes `destroyed` ones |
+| `studio list [--all]` | your deployments, with the time left before the automatic destroy (`EXPIRES IN`); `--all` includes `destroyed` ones |
 | `studio show ID` | status, prefix, region, commit, last error, outputs (sensitive ones masked), runs |
 | `studio logs ID [--run N]` | full log of the latest run, or of run N (numbers in `show`) |
 | `studio kubeconfig ID [-o NAME-kubeconfig.yml] [--force]` | **extracts** the Harvester kubeconfig (created by harvester-cloud during the apply, stored encrypted in the archive) to `./<prefix>-kubeconfig.yml`, or to `-o`, whose name **must end with `-kubeconfig.yml`** (mode 0600); `--force` overwrites. See [kubeconfig naming](#kubeconfig-naming-convention) and [storage-lifecycle](docs/storage-lifecycle.md#the-kubeconfig-created-once-extracted-on-demand) |
@@ -183,6 +189,37 @@ Keep it outside git (`*.tfvars` is ignored).
 - `ssh_private_key_path` / `ssh_public_key_path` must stay `null` (the key must live in the workdir);
 - `prefix` + `region` must be unique among your live deployments (AWS names would collide);
 - no AWS credentials in the tfvars: they come from `studio creds set`.
+
+## Auto-destroy (TTL)
+
+A lab nobody remembers keeps costing money. So every lab has a **time to live (TTL)**: when it is
+over, the Studio destroys the lab automatically, exactly like `studio destroy`.
+
+- **Default: 24 hours**, counted from when the lab is created (the deploy itself takes ~25 minutes).
+- **Need a lab for longer? Set a longer TTL** when you create it: `studio deploy --ttl 3d`, or pick it
+  in *Auto-destroy after* on the Create page (4h, 8h, 24h, 3d, 7d). The CLI and the API accept any
+  value as a number plus `m`, `h` or `d` (`90m`, `12h`, `10d`), up to **30 days**.
+- **Extend** at any time: `studio extend <id> --ttl 24h`, the **+24h** button in the list, or
+  *Extend* on the lab page. The time is added to the current expiry (to now if it already expired),
+  never beyond 30 days from now.
+- **Where to see it**: `studio list` (`EXPIRES IN`), `studio show`, the *Auto-destroy* column and the
+  lab page. When a lab expires within one hour the web UI shows a warning.
+
+Who does the destroy:
+
+| | |
+|---|---|
+| `studio web` running | a background check every minute (`EP_STUDIO_REAPER_INTERVAL`) destroys expired labs. The destroy is a normal run: it shows up live on the lab page and in its run history |
+| CLI only | nothing happens by itself: run `studio reap` (by hand or from cron / launchd). If neither runs, expired labs stay up |
+
+What can stop it:
+
+| Case | What happens |
+|---|---|
+| AWS credentials expired (common: SSO keys last a few hours, a TTL often more) | nothing is touched; the lab shows *TTL expired: automatic destroy waiting for valid AWS credentials*. Save fresh credentials and the destroy runs within a minute (with `studio web`) or at the next `studio reap` |
+| another operation running on the lab | skipped, retried at the next check |
+| the automatic destroy itself fails (`destroy_failed`) | **not retried automatically**: a failed destroy needs someone to read its log. The lab page says so; fix and run the destroy by hand |
+| lab created before TTLs existed | no TTL, never destroyed automatically; set one with `studio extend` or *Set TTL* |
 
 ## Credentials check
 
@@ -252,7 +289,9 @@ seconds and cost nothing.
 - The credentials check needs the `aws` CLI; without it the Studio skips the check.
 - The security group allows SSH only from the public IP of the machine running Terraform
   (`icanhazip.com` in harvester-cloud). Fine locally; it will matter when runs move to Kubernetes.
-- No TTL / auto-destroy yet.
+- Auto-destroy needs `studio web` running (or `studio reap` scheduled) **and** valid AWS
+  credentials at that moment. With temporary SSO keys the second part is the weak spot: a
+  long-lived identity for the Studio is a topic for the Kubernetes phase.
 - Single local user, no login: `studio web` listens on 127.0.0.1 only.
 
 Code layout: see [docs/repository-structure.md](docs/repository-structure.md).

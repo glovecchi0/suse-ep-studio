@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import crypto
+from . import crypto, ttl
 from .config import load_settings
 from .engine import Engine, StudioError
 from .source import SourceError
@@ -114,8 +114,10 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     engine = _engine()
     tfvars = Path(args.tfvars).read_text()
     engine.require_valid_aws_credentials()  # fail before creating a deployment
-    dep_id = engine.create_deployment(tfvars, name=args.name)
-    print(f"Deployment {dep_id} created, running terraform apply...")
+    dep_id = engine.create_deployment(tfvars, name=args.name, ttl_value=args.ttl)
+    expiry = engine.get(dep_id)["expires_at"]
+    print(f"Deployment {dep_id} created (auto-destroy at {expiry}, in {ttl.remaining(expiry)}; "
+          f"'studio extend {dep_id} --ttl 24h' to keep it longer), running terraform apply...")
     status = engine.apply(dep_id, on_line=_print_line)
     return _report(engine, dep_id, status)
 
@@ -145,6 +147,9 @@ def _report(engine: Engine, dep_id: str, status: str) -> int:
         print(f"Error: {dep['last_error']}")
     if status == "active":
         print(f"Run 'studio show {dep_id}' for URLs and 'studio kubeconfig {dep_id}' for the kubeconfig.")
+        if dep["expires_at"]:
+            print(f"Auto-destroy in {ttl.remaining(dep['expires_at'])} ({dep['expires_at']}): "
+                  f"'studio extend {dep_id} --ttl 24h' to keep it longer.")
     elif status in ("failed", "destroy_failed"):
         print(f"The workdir was saved: check 'studio logs {dep_id}', then retry.")
     return 0 if status in ("active", "destroyed") else 1
@@ -155,10 +160,42 @@ def cmd_list(args: argparse.Namespace) -> int:
     if not rows:
         print("No deployments.")
         return 0
-    print(f"{'ID':<12} {'NAME':<20} {'STATUS':<15} {'REGION':<12} {'CREATED':<25}")
+    print(f"{'ID':<12} {'NAME':<20} {'STATUS':<15} {'REGION':<12} {'EXPIRES IN':<11} {'CREATED':<25}")
     for r in rows:
-        print(f"{r['id']:<12} {r['name'][:20]:<20} {r['status']:<15} {(r['region'] or '-'):<12} {r['created_at']:<25}")
+        expires = "-" if r["status"] == "destroyed" else ttl.remaining(r["expires_at"])
+        print(f"{r['id']:<12} {r['name'][:20]:<20} {r['status']:<15} {(r['region'] or '-'):<12} "
+              f"{expires:<11} {r['created_at']:<25}")
     return 0
+
+
+def cmd_extend(args: argparse.Namespace) -> int:
+    engine = _engine()
+    expiry = engine.extend(args.id, args.ttl)
+    print(f"{args.id}: auto-destroy at {expiry} (in {ttl.remaining(expiry)}).")
+    return 0
+
+
+def cmd_reap(args: argparse.Namespace) -> int:
+    """Destroy the labs whose TTL has expired, now (for use without `studio web`, e.g. from cron)."""
+    engine = _engine()
+    results: dict[str, str] = {}
+
+    def destroy(dep_id: str) -> None:
+        try:
+            results[dep_id] = engine.destroy(dep_id, on_line=_print_line if args.verbose else None)
+        except StudioError as exc:
+            results[dep_id] = f"error: {exc}"
+
+    messages = engine.reap(destroy)
+    if not messages:
+        print("No expired labs.")
+        return 0
+    for message in messages:
+        print(message)
+    for dep_id, result in results.items():
+        print(f"{dep_id}: {result}")
+    failed = [m for m in messages if "waiting" in m] + [r for r in results.values() if r != "destroyed"]
+    return 1 if failed else 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
@@ -166,6 +203,9 @@ def cmd_show(args: argparse.Namespace) -> int:
     dep = engine.get(args.id)
     for key in ("id", "name", "status", "prefix", "region", "source_ref", "source_commit", "created_at", "updated_at", "last_error"):
         print(f"{key:<14} {dep[key] if dep[key] is not None else '-'}")
+    if dep["status"] != "destroyed":
+        expiry = dep["expires_at"]
+        print(f"{'expires_at':<14} {expiry or '-'} ({ttl.remaining(expiry)})")
     outputs = engine.outputs(args.id)
     if outputs:
         print("\nOutputs:")
@@ -240,7 +280,20 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("deploy", help="create a deployment from a tfvars file and apply it")
     d.add_argument("--tfvars", required=True, help="path to a harvester-cloud projects/aws terraform.tfvars")
     d.add_argument("--name", help="friendly name (default: the tfvars prefix)")
+    d.add_argument("--ttl", default=ttl.DEFAULT_TTL,
+                   help=f"destroy the lab automatically after this time, e.g. 8h, 3d (default {ttl.DEFAULT_TTL}, "
+                        f"max {ttl.MAX_TTL.days}d)")
     d.set_defaults(func=cmd_deploy)
+
+    e = sub.add_parser("extend", help="postpone the automatic destroy of a lab")
+    e.add_argument("id")
+    e.add_argument("--ttl", default=ttl.DEFAULT_TTL,
+                   help=f"time to add, e.g. 8h, 3d (default {ttl.DEFAULT_TTL}); counted from now if already expired")
+    e.set_defaults(func=cmd_extend)
+
+    r = sub.add_parser("reap", help="destroy now the labs whose TTL has expired (studio web does it every minute)")
+    r.add_argument("-v", "--verbose", action="store_true", help="print the Terraform output")
+    r.set_defaults(func=cmd_reap)
 
     a = sub.add_parser("apply", help="re-run terraform apply on an existing deployment (e.g. after a failure)")
     a.add_argument("id")

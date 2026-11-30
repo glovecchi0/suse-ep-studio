@@ -21,6 +21,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from . import ttl
 from .config import Settings
 from .credentials import parse_credentials_text
 from .engine import Engine, StudioError
@@ -60,7 +61,13 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     templates.env.filters["ago"] = _ago
     home = str(settings.home).replace(str(Path.home()), "~", 1)
     demo = not settings.verify_credentials
-    templates.env.globals.update(badge=lambda s: BADGE.get(s, "muted"), RUNNING=RUNNING, studio_home=home, demo_mode=demo)
+    # Appended to /static URLs: changes when app.js or style.css change, so browsers do not keep an old copy.
+    static_dir = Path(__file__).parent / "static"
+    asset_version = str(int(max(f.stat().st_mtime for f in static_dir.iterdir())))
+    templates.env.globals.update(badge=lambda s: BADGE.get(s, "muted"), RUNNING=RUNNING, studio_home=home, demo_mode=demo,
+                                 ttl_remaining=ttl.remaining, ttl_soon=ttl.expires_soon, ttl_expired=ttl.is_expired,
+                                 ttl_choices=ttl.UI_CHOICES, ttl_default=ttl.DEFAULT_TTL,
+                                 asset_version=asset_version)
 
     @contextmanager
     def engine() -> Iterator[Engine]:
@@ -217,6 +224,18 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     def instance_destroy(request: Request, dep_id: str):
         return _start(request, dep_id, "destroy")
 
+    @app.post("/instances/{dep_id}/extend", include_in_schema=False)
+    def instance_extend(request: Request, dep_id: str, ttl_value: str = Form(ttl.DEFAULT_TTL, alias="ttl")):
+        """Postpone the automatic destroy; returns the refreshed lab summary."""
+        try:
+            with engine() as e:
+                e.extend(dep_id, ttl_value)
+        except StudioError as exc:
+            return Response(str(exc), status_code=409)
+        response = render(request, "_instance_summary.html", **_instance_ctx(dep_id))
+        response.headers["HX-Trigger"] = "lab-extended"  # refresh the instances table, if shown
+        return response
+
     @app.post("/instances/{dep_id}/apply", include_in_schema=False)
     def instance_apply(request: Request, dep_id: str):
         return _start(request, dep_id, "apply")
@@ -226,7 +245,8 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     def _form_ctx(**kw) -> dict:
         with engine() as e:
             has_creds = e.aws_credentials_info() is not None
-        values = {"name": "", "prefix": "", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1}
+        values = {"name": "", "prefix": "", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
+                  "ttl": ttl.DEFAULT_TTL}
         values.update(kw.pop("values", {}))
         return {"regions": REGIONS, "node_counts": NODE_COUNTS, "has_creds": has_creds, "values": values, **kw}
 
@@ -242,14 +262,16 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
         harvester_node_count: int = Form(1),
         spot_instance: bool = Form(False),
         name: str = Form(""),
+        ttl_value: str = Form(ttl.DEFAULT_TTL, alias="ttl"),
     ):
         values = {"name": name, "prefix": prefix.strip(), "region": region,
-                  "spot_instance": spot_instance, "harvester_node_count": harvester_node_count}
+                  "spot_instance": spot_instance, "harvester_node_count": harvester_node_count, "ttl": ttl_value}
         try:
             with engine() as e:
                 require_creds(e)  # fail before creating a deployment
                 dep_id = e.create_lab(
-                    LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None
+                    LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None,
+                    ttl_value=ttl_value,
                 )
             jobs.start(dep_id, "apply")
         except (StudioError, LabError) as exc:
