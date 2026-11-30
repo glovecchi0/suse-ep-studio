@@ -87,14 +87,28 @@ def cmd_creds_set(args: argparse.Namespace) -> int:
 
 
 def cmd_creds_status(args: argparse.Namespace) -> int:
-    info = _engine().aws_credentials_info()
-    print(f"AWS credentials: configured (updated {info['updated_at']})" if info else "AWS credentials: not configured")
+    engine = _engine()
+    info = engine.aws_credentials_info()
+    if info is None:
+        print("AWS credentials: not configured")
+        return 0
+    print(f"AWS credentials: configured (updated {info['updated_at']})")
+    state, message = engine.check_aws_credentials()
+    if state == "valid":
+        print(f"AWS check:       valid ({message})")
+    elif state == "rejected":
+        print(f"AWS check:       REJECTED, probably expired ({message})")
+        print("Save fresh ones: studio creds set --from-env")
+        return 1
+    else:
+        print(f"AWS check:       not checked ({message})")
     return 0
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
     engine = _engine()
     tfvars = Path(args.tfvars).read_text()
+    engine.require_valid_aws_credentials()  # fail before creating a deployment
     dep_id = engine.create_deployment(tfvars, name=args.name)
     print(f"Deployment {dep_id} created, running terraform apply...")
     status = engine.apply(dep_id, on_line=_print_line)

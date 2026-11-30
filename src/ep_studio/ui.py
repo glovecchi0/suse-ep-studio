@@ -11,7 +11,7 @@ are started through the shared `Jobs` and followed with the SSE log stream.
 
 from __future__ import annotations
 
-import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -27,6 +27,8 @@ from .engine import Engine, StudioError
 from .lab import NODE_COUNTS, REGIONS, LabError, LabSpec
 
 RUNNING = ("pending", "applying", "destroying")
+# How long the result of the credentials check (shown in the top bar) is reused before asking AWS again.
+CREDS_CHECK_CACHE_SECONDS = 300
 BADGE = {
     "active": "ok",
     "destroyed": "muted",
@@ -57,7 +59,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
     templates.env.filters["ago"] = _ago
     home = str(settings.home).replace(str(Path.home()), "~", 1)
-    demo = bool(os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"))
+    demo = not settings.verify_credentials
     templates.env.globals.update(badge=lambda s: BADGE.get(s, "muted"), RUNNING=RUNNING, studio_home=home, demo_mode=demo)
 
     @contextmanager
@@ -70,6 +72,28 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
 
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
         return templates.TemplateResponse(request, name, ctx)
+
+    # Last credentials check: {"key": updated_at of the credentials, "at": monotonic time, "state", "message"}.
+    creds_cache: dict = {}
+
+    def creds_check(e: Engine) -> tuple[str, str]:
+        """Engine.check_aws_credentials, cached for a few minutes (it is one STS call, ~1 s)."""
+        info = e.aws_credentials_info()
+        key = info["updated_at"] if info else None
+        cached = creds_cache.get("at") is not None and creds_cache.get("key") == key
+        if cached and time.monotonic() - creds_cache["at"] < CREDS_CHECK_CACHE_SECONDS:
+            return creds_cache["state"], creds_cache["message"]
+        state, message = e.check_aws_credentials()
+        creds_cache.update(key=key, at=time.monotonic(), state=state, message=message)
+        return state, message
+
+    def require_creds(e: Engine) -> None:
+        """Fresh check before starting Terraform; on failure the cached badge is refreshed too."""
+        try:
+            e.require_valid_aws_credentials()
+        except StudioError:
+            creds_cache.clear()
+            raise
 
     def last_run_id(e: Engine, dep_id: str) -> int:
         runs = e.runs(dep_id)
@@ -98,7 +122,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
         error = identity = None
         if not access_key_id or not secret:
             error = "No AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY found in the pasted text."
-        elif not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"):
+        elif settings.verify_credentials:
             ok, message = Engine.verify_aws_credentials(access_key_id, secret, token)
             if ok:
                 identity = message.removeprefix("verified: ") if message.startswith("verified: ") else None
@@ -112,7 +136,18 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
                 except StudioError as exc:
                     error = str(exc)
                 info = e.aws_credentials_info()
-        return render(request, "_credentials_status.html", info=info, identity=identity, error=error, saved=error is None)
+            creds_cache.clear()
+        response = render(request, "_credentials_status.html", info=info, identity=identity, error=error, saved=error is None)
+        if error is None:
+            response.headers["HX-Trigger"] = "credentials-changed"  # refresh the top bar badge
+        return response
+
+    @app.get("/credentials/badge", include_in_schema=False)
+    def credentials_badge(request: Request, long: bool = False):
+        """Credentials validity: a small badge for the top bar, or (long=1) a sentence for the credentials page."""
+        with engine() as e:
+            state, message = creds_check(e)
+        return render(request, "_credentials_badge.html", state=state, message=message, long=long)
 
     # --- instances ----------------------------------------------------------
 
@@ -166,6 +201,11 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
             if dep["status"] in RUNNING or dep["lock_pid"] or dep["status"] == "destroyed":
                 return Response(f"Cannot {action}: deployment is {dep['status']}.", status_code=409)
             after = last_run_id(e, dep_id)
+            if action == "apply" or dep["archive_key"]:  # a never-applied destroy needs no AWS call
+                try:
+                    require_creds(e)
+                except StudioError as exc:
+                    return Response(str(exc), status_code=409)
         try:
             jobs.start(dep_id, action)
         except StudioError as exc:
@@ -207,6 +247,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
                   "spot_instance": spot_instance, "harvester_node_count": harvester_node_count}
         try:
             with engine() as e:
+                require_creds(e)  # fail before creating a deployment
                 dep_id = e.create_lab(
                     LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None
                 )

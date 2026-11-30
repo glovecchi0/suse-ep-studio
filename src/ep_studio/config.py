@@ -23,6 +23,9 @@ class Settings:
     source_ref: str = SOURCE_REF
     # Terraform project inside the source, relative to its root.
     project_subdir: str = "projects/aws"
+    # Check AWS credentials with STS (aws CLI) when saving them and before every apply/destroy.
+    # Disabled by EP_STUDIO_SKIP_CREDS_VERIFY=1 (tests, demo mode).
+    verify_credentials: bool = True
 
     @property
     def db_path(self) -> Path:
@@ -64,4 +67,5 @@ def load_settings() -> Settings:
         home=home,
         terraform_bin=os.environ.get("EP_STUDIO_TERRAFORM_BIN", "terraform"),
         source=os.environ.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
+        verify_credentials=not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"),
     )

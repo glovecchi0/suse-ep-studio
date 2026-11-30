@@ -95,3 +95,29 @@ def test_stream_after_waits_for_the_new_run(client):
     with client.stream("GET", f"/api/deployments/{dep_id}/logs/stream?after={first}") as s:
         body = "".join(s.iter_text())
     assert '"action": "destroy"' in body and "Destroy complete!" in body
+
+
+def test_credentials_badge_and_expired_credentials(fake_sts, monkeypatch):
+    app = create_app(fake_sts)
+    with TestClient(app) as client:
+        client.jobs = app.state.jobs
+        # No credentials yet (empty cache): the badge must render, not fail.
+        r = client.get("/credentials/badge")
+        assert r.status_code == 200 and "no credentials" in r.text
+        client.post("/credentials", data={"text": PORTAL})
+        assert "credentials valid" in client.get("/credentials/badge").text
+        assert "AWS accepts them now" in client.get("/credentials/badge?long=1").text
+        assert 'hx-get="/credentials/badge"' in client.get("/instances").text
+        dep_id = _create(client)
+
+        monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+        # Create: the form shows the error, no lab is created.
+        r = client.post("/create", data={**FORM, "prefix": "lab2"})
+        assert "credentials rejected" in r.text and "data-stream" not in r.text
+        # Destroy: refused with the message, nothing started.
+        r = client.post(f"/instances/{dep_id}/destroy", headers={"HX-Prompt": dep_id})
+        assert r.status_code == 409 and "credentials rejected" in r.text
+        # The badge is re-checked after the failure (cache cleared) and now shows the problem.
+        assert "credentials expired" in client.get("/credentials/badge").text
+        assert "AWS rejects them" in client.get("/credentials/badge?long=1").text
+        assert ">active<" in client.get(f"/instances/{dep_id}/summary").text

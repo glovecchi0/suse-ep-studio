@@ -151,3 +151,52 @@ def test_users_are_isolated(engine, settings, tfvars):
     assert bob.list() == []
     with pytest.raises(StudioError, match="not found"):
         bob.destroy(dep_id)
+
+
+# --- AWS credentials check before Terraform (pre-flight) --------------------
+
+
+def test_credentials_check_states(settings, fake_sts, monkeypatch):
+    e = Engine(fake_sts)
+    try:
+        assert e.check_aws_credentials()[0] == "missing"
+        e.set_aws_credentials("AKIAFAKEFAKEFAKE", "fake-secret-value")
+        assert e.check_aws_credentials() == ("valid", "arn:aws:sts::123456789012:assumed-role/lab/user@example.com")
+        monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+        state, message = e.check_aws_credentials()
+        assert state == "rejected" and "ExpiredToken" in message
+    finally:
+        e.close()
+    # Check disabled (tests, demo mode): never calls AWS.
+    off = Engine(settings)
+    try:
+        assert off.check_aws_credentials()[0] == "unchecked"
+    finally:
+        off.close()
+
+
+def test_expired_credentials_stop_apply_and_destroy_before_terraform(fake_sts, tfvars, monkeypatch):
+    e = Engine(fake_sts)
+    try:
+        e.set_aws_credentials("AKIAFAKEFAKEFAKE", "fake-secret-value")
+        dep_id = e.create_deployment(tfvars("lab1"))
+        assert e.apply(dep_id) == "active"
+        runs_before = len(e.runs(dep_id))
+
+        monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+        for operation in (e.destroy, e.apply):
+            with pytest.raises(StudioError, match="credentials rejected, probably expired"):
+                operation(dep_id)
+            dep = e.get(dep_id)
+            # Nothing ran and nothing changed: same status, same archive, no new run, lock free.
+            assert dep["status"] == "active" and dep["lock_pid"] is None
+            assert e.storage.exists(dep["archive_key"])
+            assert len(e.runs(dep_id)) == runs_before
+            assert "ExpiredToken" in dep["last_error"]
+
+        # Fresh credentials: the destroy works and the error is cleared.
+        monkeypatch.delenv("FAKE_AWS_REJECT")
+        assert e.destroy(dep_id) == "destroyed"
+        assert e.get(dep_id)["last_error"] is None
+    finally:
+        e.close()

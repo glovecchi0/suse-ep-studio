@@ -90,3 +90,26 @@ def test_from_env_without_variables(settings, monkeypatch):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(k, raising=False)
     assert main(["creds", "set", "--from-env", "--no-verify"]) == 2
+
+
+def test_creds_status_and_deploy_with_expired_credentials(fake_sts, tfvars, tmp_path, monkeypatch, capsys):
+    e = Engine(fake_sts)
+    e.set_aws_credentials("AKIAFAKEFAKEFAKE", "fake-secret-value")
+    e.close()
+
+    assert main(["creds", "status"]) == 0
+    assert "valid (arn:aws:sts::123456789012:assumed-role/lab/user@example.com)" in capsys.readouterr().out
+
+    monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+    assert main(["creds", "status"]) == 1
+    out = capsys.readouterr().out
+    assert "REJECTED" in out and "studio creds set --from-env" in out
+
+    # deploy stops before creating anything.
+    lab = tmp_path / "lab.tfvars"
+    lab.write_text(tfvars("lab1"))
+    assert main(["deploy", "--tfvars", str(lab)]) == 2
+    assert "credentials rejected" in capsys.readouterr().err
+    e = Engine(fake_sts)
+    assert e.list(include_destroyed=True) == []
+    e.close()

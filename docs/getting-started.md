@@ -73,7 +73,12 @@ cd ~/suse/suse-ep-studio && .venv/bin/studio creds status
 
 ```
 AWS credentials: configured (updated 2026-11-26T15:52:31+00:00)
+AWS check:       valid (arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AWSAdministratorAccess_xxxxxxxxxxxx/user@example.com)
 ```
+
+`AWS check` asks AWS whether the credentials work **now**. When the SSO token expires it says
+`REJECTED`: repeat the step above. Deploy, apply and destroy do the same check before starting
+Terraform, so expired credentials stop them in a second instead of halfway through.
 
 ## 3. Check your tfvars
 
@@ -245,7 +250,8 @@ cd ~/suse/suse-ep-studio && .venv/bin/studio list --all
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `InvalidClientTokenId: The security token included in the request is invalid` during apply | session token missing, truncated or expired | `creds set --from-env` (step 2), then `studio apply <id>` |
+| `AWS credentials rejected, probably expired` (deploy / apply / destroy stop immediately) | the SSO session expired | `creds set --from-env` (step 2), then run the same command again |
+| `InvalidClientTokenId: The security token included in the request is invalid` during apply | session token missing or truncated, or it expired during the run | `creds set --from-env` (step 2), then `studio apply <id>` |
 | `creds set` seems frozen | input is invisible on purpose | paste and press Enter; for SSO keys use `--from-env` |
 | `error: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set in this shell` | the exports were run in a different tab | paste the exports and run `creds set --from-env` in the same tab |
 | `bash: studio: command not found` | new tab without the venv | use `.venv/bin/studio` as in this guide |

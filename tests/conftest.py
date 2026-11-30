@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -39,6 +40,8 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.delenv("EP_STUDIO_MASTER_KEY", raising=False)
     monkeypatch.delenv("FAKE_TF_FAIL_APPLY", raising=False)
     monkeypatch.delenv("FAKE_TF_FAIL_DESTROY", raising=False)
+    # No STS calls by default: tests that check credentials use the `fake_sts` fixture.
+    monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
     s = load_settings()
     Engine.init_home(s)
     return s
@@ -55,3 +58,28 @@ def engine(settings):
 @pytest.fixture
 def tfvars():
     return lambda prefix="lab1": TFVARS.format(prefix=prefix)
+
+
+@pytest.fixture
+def fake_sts(tmp_path, monkeypatch, settings):
+    """Credentials checks ON, with a fake `aws` CLI first in PATH.
+
+    It accepts any credentials, unless FAKE_AWS_REJECT is set (simulates expired SSO keys).
+    Returns settings with verify_credentials=True.
+    """
+    bindir = tmp_path / "fake-aws-bin"
+    bindir.mkdir()
+    aws = bindir / "aws"
+    aws.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "$FAKE_AWS_REJECT" ]; then\n'
+        '  echo "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: '
+        'The security token included in the request is expired" >&2; exit 254\n'
+        "fi\n"
+        "echo arn:aws:sts::123456789012:assumed-role/lab/user@example.com\n"
+    )
+    aws.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("EP_STUDIO_SKIP_CREDS_VERIFY")
+    monkeypatch.delenv("FAKE_AWS_REJECT", raising=False)
+    return load_settings()

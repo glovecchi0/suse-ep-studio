@@ -164,6 +164,49 @@ class Engine:
             return False, result.stderr.strip() or "AWS rejected the credentials"
         return True, f"verified: {result.stdout.strip()}"
 
+    def check_aws_credentials(self) -> tuple[str, str]:
+        """Do the stored credentials work right now? Returns (state, message).
+
+        state is one of:
+        - "missing":   no credentials stored;
+        - "unchecked": verification disabled (tests, demo) or aws CLI not installed;
+        - "valid":     AWS STS accepted them (message = the identity ARN);
+        - "rejected":  AWS STS refused them, usually because temporary SSO keys expired.
+        """
+        if self.db.get_credentials(self.user_id, PROVIDER) is None:
+            return "missing", "no AWS credentials configured"
+        if not self.settings.verify_credentials:
+            return "unchecked", "credentials check disabled"
+        if shutil.which("aws") is None:
+            return "unchecked", "aws CLI not installed: credentials cannot be checked"
+        creds = self._aws_env()
+        ok, message = self.verify_aws_credentials(
+            creds["AWS_ACCESS_KEY_ID"], creds["AWS_SECRET_ACCESS_KEY"], creds.get("AWS_SESSION_TOKEN")
+        )
+        if ok:
+            return "valid", message.removeprefix("verified: ")
+        return "rejected", message
+
+    def require_valid_aws_credentials(self) -> None:
+        """Raise StudioError if AWS rejects the stored credentials (or none are stored)."""
+        state, message = self.check_aws_credentials()
+        if state == "missing":
+            raise StudioError("no AWS credentials configured: run 'studio creds set'")
+        if state == "rejected":
+            raise StudioError(
+                "AWS credentials rejected, probably expired: save fresh ones "
+                "('studio creds set --from-env' or the Cloud credentials page) and retry. "
+                f"Nothing was changed. AWS said: {message}"
+            )
+
+    def _preflight(self, deployment_id: str) -> None:
+        """Before Terraform starts: stop with a clear error, recorded on the deployment, if the credentials fail."""
+        try:
+            self.require_valid_aws_credentials()
+        except StudioError as exc:
+            self.db.update_deployment(deployment_id, last_error=str(exc))
+            raise
+
     def aws_credentials_info(self) -> sqlite3.Row | None:
         """Metadata only (when they were set), never the values."""
         return self.db.get_credentials(self.user_id, PROVIDER)
@@ -331,6 +374,7 @@ class Engine:
         dep = self._get(deployment_id)
         if dep["status"] in ("destroyed", "destroying"):
             raise StudioError(f"deployment {deployment_id} is {dep['status']}")
+        self._preflight(deployment_id)
         env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "apply") as sess:
@@ -373,6 +417,7 @@ class Engine:
             self.storage.delete(f"{self._blob_prefix(dep)}/terraform.tfvars.enc")
             self.db.update_deployment(deployment_id, status="destroyed")
             return "destroyed"
+        self._preflight(deployment_id)
         env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "destroy") as sess:

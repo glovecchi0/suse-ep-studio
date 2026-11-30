@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from collections.abc import Iterator
@@ -141,10 +140,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- credentials ------------------------------------------------------
 
     @app.get("/api/credentials")
-    def get_credentials():
+    def get_credentials(check: bool = False):
+        """check=true also asks AWS STS whether the credentials work now (state: valid/rejected/unchecked/missing)."""
         with engine() as e:
             info = e.aws_credentials_info()
-        return {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
+            result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
+            if check:
+                result["state"], result["message"] = e.check_aws_credentials()
+        return result
 
     @app.put("/api/credentials")
     def put_credentials(body: CredentialsIn):
@@ -155,7 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not access_key_id or not secret:
             raise HTTPException(400, "access key id and secret access key are required")
         identity = None
-        if not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"):
+        if settings.verify_credentials:
             ok, message = Engine.verify_aws_credentials(access_key_id, secret, token)
             if not ok:
                 raise HTTPException(400, f"AWS rejected the credentials: {message}")
@@ -187,6 +190,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_deployment(body: LabIn):
         spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count)
         with engine() as e:
+            e.require_valid_aws_credentials()  # fail before creating a deployment
             dep_id = e.create_lab(spec, name=(body.name or "").strip() or None)
         jobs.start(dep_id, "apply")
         return {"id": dep_id}
@@ -208,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot apply: deployment is {dep['status']}")
+            e.require_valid_aws_credentials()
         jobs.start(dep_id, "apply")
         return {"id": dep_id}
 
@@ -217,6 +222,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot destroy: deployment is {dep['status']}")
+            if dep["archive_key"]:  # never-applied deployments need no AWS call
+                e.require_valid_aws_credentials()
         jobs.start(dep_id, "destroy")
         return {"id": dep_id}
 
@@ -263,6 +270,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _status_for(message: str) -> int:
+    if "AWS credentials" in message:  # rejected / not configured: the request itself is fine, the credentials are not
+        return 400
     if "not found" in message:
         return 404
     if "busy" in message or "already" in message or "leftover" in message:

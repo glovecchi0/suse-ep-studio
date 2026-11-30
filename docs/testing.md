@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-45 passed in 6.08s
+50 passed in 7.78s
 ```
 
 Useful variants:
@@ -107,6 +107,8 @@ the code paths the tests check.
 | `test_temporary_credentials_require_session_token` | `ASIA…` keys without a session token are refused |
 | `test_missing_credentials` | nothing starts without AWS credentials |
 | `test_users_are_isolated` | a user can neither list nor destroy another user's deployment |
+| `test_credentials_check_states` | the credentials check returns `missing`, `valid`, `rejected` (expired) and `unchecked` (check disabled) |
+| `test_expired_credentials_stop_apply_and_destroy_before_terraform` | with expired credentials apply and destroy stop before Terraform: same status, archive kept, no new run, reason recorded; with fresh ones the destroy works |
 
 ### `test_cli.py`: the `studio` command
 
@@ -117,6 +119,7 @@ the code paths the tests check.
 | `test_creds_from_profile` | `creds set --profile` reads `~/.aws/credentials`; unknown profile is an error |
 | `test_kubeconfig_naming_convention` | `studio kubeconfig` writes `<prefix>-kubeconfig.yml` (0600), refuses names not ending with `-kubeconfig.yml`, needs `--force` to overwrite |
 | `test_from_env_without_variables` | a clear error when the variables are not set in the shell |
+| `test_creds_status_and_deploy_with_expired_credentials` | `creds status` shows valid / `REJECTED` (exit code 1); `deploy` with expired credentials creates nothing |
 
 ### `test_web.py`: the JSON API
 
@@ -132,6 +135,7 @@ the code paths the tests check.
 | `test_two_labs_in_parallel` | two labs deploy at the same time; a third with a used prefix is refused |
 | `test_failed_apply_then_retry` | failed apply visible with its error and log; retry through the API works |
 | `test_unknown_deployment` | unknown ids return 404 |
+| `test_expired_credentials_are_refused_before_terraform` | `GET /api/credentials?check=true` reports the state; with expired credentials create, apply and destroy return 400 and change nothing |
 
 ### `test_ui.py`: the web pages
 
@@ -144,6 +148,7 @@ the code paths the tests check.
 | `test_create_follow_and_destroy` | create → lab page with URL, kubeconfig and password → destroy refused with a wrong confirmation, accepted with the right id → page shows `destroyed` |
 | `test_retry_button_after_failure` | after a failed apply the Retry button appears and works |
 | `test_stream_after_waits_for_the_new_run` | after clicking Destroy, the live log follows the new destroy run, not the old apply |
+| `test_credentials_badge_and_expired_credentials` | the top-bar badge and the credentials page show none / valid / expired; with expired credentials Create shows the error and Destroy is refused |
 
 ## Regression tests
 
@@ -155,6 +160,7 @@ Problems met during the first real runs, and the test that now guards each one:
 | `ASIA…` key saved without its session token | `test_temporary_credentials_require_session_token` |
 | new deploy with the prefix of a not-yet-destroyed lab | `test_same_prefix_and_region_is_rejected`, `test_two_labs_in_parallel` |
 | kubeconfig files saved in the repo with names git did not ignore | `test_kubeconfig_naming_convention` |
+| SSO credentials expired between two operations: Terraform failed halfway | `test_expired_credentials_stop_apply_and_destroy_before_terraform` |
 | harvester-cloud reads the SSH key from disk during destroy | `test_deploy_then_destroy_from_saved_workdir` (the fake refuses destroy without the `.pem`) |
 
 ## Adding a test
@@ -169,6 +175,11 @@ When the behaviour of the Studio changes, a test changes with it:
 Shared setup (temporary home, fake harvester-cloud checkout, fake terraform, engine with
 credentials) comes from the fixtures in `tests/conftest.py`: a new test usually needs only
 `engine`, `settings`, `tfvars` or `client` as arguments.
+
+The AWS credentials check is **off** in every test (`EP_STUDIO_SKIP_CREDS_VERIFY=1`, set by the
+`settings` fixture), so no test ever calls AWS, even on a machine with the `aws` CLI installed. Tests
+about the check use the `fake_sts` fixture: it turns the check on and puts a fake `aws` command first
+in `PATH`, which accepts any credentials unless `FAKE_AWS_REJECT=1` (expired SSO keys).
 
 ## Continuous integration (GitHub Actions)
 

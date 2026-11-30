@@ -94,7 +94,7 @@ The same features are available as a JSON API (interactive docs at <http://127.0
 
 | Endpoint | Purpose |
 |---|---|
-| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`) |
+| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
 | `GET /api/options` | regions, node counts, prefix rule, defaults |
 | `GET/POST /api/deployments` | list / create a lab (returns 202, apply runs in background) |
 | `GET /api/deployments/{id}` | status, outputs, runs |
@@ -127,7 +127,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `studio creds set --from-env` | **recommended for temporary keys**: reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` from the current shell |
 | `studio creds set --profile NAME` | reads a profile from `~/.aws/credentials` |
 | `... --no-verify` | skip the check. By default, if the `aws` CLI is installed, credentials are verified with `aws sts get-caller-identity` and **not saved** if AWS rejects them |
-| `studio creds status` | whether credentials are configured and when they were set (never the values) |
+| `studio creds status` | whether credentials are configured, when they were set, and whether **AWS accepts them now** (never the values). Exit code 1 if AWS rejects them |
 
 ### Lifecycle
 
@@ -184,6 +184,25 @@ Keep it outside git (`*.tfvars` is ignored).
 - `prefix` + `region` must be unique among your live deployments (AWS names would collide);
 - no AWS credentials in the tfvars: they come from `studio creds set`.
 
+## Credentials check
+
+SSO credentials expire after a few hours and the export from the AWS access portal does not contain
+the expiry time, so the Studio cannot show a countdown. Instead it **asks AWS** (`aws sts
+get-caller-identity`, about one second) whether the saved credentials still work:
+
+| When | What happens if AWS rejects them |
+|---|---|
+| saving them (`creds set`, Cloud credentials page) | not saved |
+| `studio deploy`, Create page, `POST /api/deployments` | refused, **no deployment is created** |
+| every `apply` / `destroy` (CLI, UI buttons, API) | refused **before Terraform starts**: same status, same archive, no new run. The reason is shown as the deployment's last error |
+| `studio creds status` | prints `REJECTED`, exit code 1 |
+| web UI | the badge in the top bar says *credentials expired* (re-checked every 5 minutes and after every refusal) |
+
+Without this check, Terraform would fail halfway through, after creating part of the resources.
+Fix: save fresh credentials and run the same command / click the same button again. The check needs
+the `aws` CLI (if it is missing the check is skipped) and is disabled in demo mode and in the tests
+(`EP_STUDIO_SKIP_CREDS_VERIFY=1`).
+
 ## How it works
 
 Every deployment gets its own isolated, encrypted Terraform **workdir**:
@@ -227,8 +246,10 @@ seconds and cost nothing.
 
 ## Known limits
 
-- Temporary AWS credentials (`ASIA…`) expire: if they do mid-run, Terraform fails; save fresh ones
-  (`studio creds set --from-env` or the Cloud credentials page) and retry the apply / destroy.
+- Temporary AWS credentials (`ASIA…`) expire, and the AWS portal export does not say when. The Studio
+  checks them before every operation (see [Credentials check](#credentials-check)), but if they expire
+  *during* a 25-minute apply, Terraform still fails mid-run: save fresh ones and retry the apply / destroy.
+- The credentials check needs the `aws` CLI; without it the Studio skips the check.
 - The security group allows SSH only from the public IP of the machine running Terraform
   (`icanhazip.com` in harvester-cloud). Fine locally; it will matter when runs move to Kubernetes.
 - No TTL / auto-destroy yet.

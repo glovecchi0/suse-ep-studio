@@ -17,6 +17,7 @@
         <li><a href="/instances" {% if nav == 'instances' %}aria-current="page"{% endif %}>Instances</a></li>
         <li><a href="/create" {% if nav == 'create' %}aria-current="page"{% endif %}>Create</a></li>
         <li><a href="/credentials" {% if nav == 'credentials' %}aria-current="page"{% endif %}>Cloud credentials</a></li>
+        <li id="creds-badge" hx-get="/credentials/badge" hx-trigger="load, every 300s, credentials-changed from:body" hx-swap="innerHTML"></li>
       </ul>
     </nav>
   </header>

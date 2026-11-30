@@ -140,3 +140,24 @@ def test_failed_apply_then_retry(client, monkeypatch):
 def test_unknown_deployment(client):
     assert client.get("/api/deployments/hc-nope").status_code == 404
     assert client.get("/api/deployments/hc-nope/logs/stream").status_code == 404
+
+
+def test_expired_credentials_are_refused_before_terraform(fake_sts, monkeypatch):
+    app = create_app(fake_sts)
+    with TestClient(app) as client:
+        _with_creds(client)
+        assert client.get("/api/credentials?check=true").json()["state"] == "valid"
+        r = client.post("/api/deployments", json=LAB)
+        assert r.status_code == 202
+        dep_id = r.json()["id"]
+        app.state.jobs.wait_all()
+
+        monkeypatch.setenv("FAKE_AWS_REJECT", "1")
+        assert client.get("/api/credentials?check=true").json()["state"] == "rejected"
+        r = client.post("/api/deployments", json={**LAB, "prefix": "lab2"})
+        assert r.status_code == 400 and "credentials rejected" in r.json()["detail"]
+        assert len(client.get("/api/deployments").json()) == 1  # no lab2 created
+        for action in ("destroy", "apply"):
+            r = client.post(f"/api/deployments/{dep_id}/{action}")
+            assert r.status_code == 400 and "credentials rejected" in r.json()["detail"]
+        assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "active"
