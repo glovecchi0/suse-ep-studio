@@ -45,8 +45,8 @@ def test_rejected_credentials_are_not_saved(settings, fake_aws, monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
     monkeypatch.setenv("AWS_SESSION_TOKEN", LONG_TOKEN[:1024])  # truncated
     assert main(["creds", "set", "--from-env"]) == 2
-    e = Engine(settings)
-    assert e.aws_credentials_info() is None
+    with Engine(settings) as e:
+        assert e.aws_credentials_info() is None
 
 
 def test_creds_from_profile(settings, tmp_path, monkeypatch):

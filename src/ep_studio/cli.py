@@ -21,11 +21,16 @@ def _print_line(line: str) -> None:
     print(line, flush=True)
 
 
+# Engines opened by the current command; main() closes them (and their DB connection) when it ends.
+_OPEN_ENGINES: list[Engine] = []
+
+
 def _engine() -> Engine:
     settings = load_settings()
     if not settings.db_path.exists():
         raise StudioError("Studio not initialised: run 'studio init' first")
     engine = Engine(settings)
+    _OPEN_ENGINES.append(engine)
     for msg in engine.recover():  # self-heal after a crash before doing anything else
         print(f"[recover] {msg}", file=sys.stderr)
     return engine
@@ -287,6 +292,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("\nInterrupted.", file=sys.stderr)
         return 130
+    finally:
+        while _OPEN_ENGINES:
+            _OPEN_ENGINES.pop().close()
 
 
 if __name__ == "__main__":

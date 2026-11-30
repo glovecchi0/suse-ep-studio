@@ -56,6 +56,13 @@ Useful variants:
 Each test runs in its own temporary folder: your real `~/.ep-studio` and `~/.ep-studio-dev` are never
 touched, and no request reaches AWS.
 
+**Warnings are errors.** `pyproject.toml` sets `filterwarnings = ["error"]`: any warning fails the
+run, locally and in the CI. A deprecation warning today is a breakage after the next upgrade of a
+dependency, and a `ResourceWarning` is a leak (a database connection or a file left open). The first
+run with this setting found both: the old `httpx` test client and some SQLite connections and
+Terraform output pipes that were never closed. If a warning comes from a library and cannot be fixed
+on our side yet, ignore that one warning explicitly in `pyproject.toml`, with a comment saying why.
+
 ## The fake Terraform
 
 `tests/fake_terraform.py` replaces the `terraform` binary. It behaves on disk like harvester-cloud,

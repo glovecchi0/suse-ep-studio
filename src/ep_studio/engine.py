@@ -112,7 +112,11 @@ class Engine:
         settings.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.home, 0o700)
         created = crypto.init_master_key(settings.master_key_file)
-        Database(settings.db_path).init_schema()
+        db = Database(settings.db_path)
+        try:
+            db.init_schema()
+        finally:
+            db.close()
         return created
 
     @property
@@ -120,6 +124,12 @@ class Engine:
         if self._master_key is None:
             self._master_key = crypto.load_master_key(self.settings.master_key_file)
         return self._master_key
+
+    def __enter__(self) -> Engine:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     def close(self) -> None:
         self.db.close()

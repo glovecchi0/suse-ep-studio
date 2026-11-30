@@ -132,25 +132,24 @@ def test_same_prefix_and_region_is_rejected(engine, tfvars):
 
 
 def test_temporary_credentials_require_session_token(settings):
-    e = Engine(settings)
-    with pytest.raises(StudioError, match="session token"):
-        e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret")
-    e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret", "token")
+    with Engine(settings) as e:
+        with pytest.raises(StudioError, match="session token"):
+            e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret")
+        e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret", "token")
 
 
 def test_missing_credentials(settings, tfvars):
-    e = Engine(settings)
-    with pytest.raises(StudioError, match="no AWS credentials"):
+    with Engine(settings) as e, pytest.raises(StudioError, match="no AWS credentials"):
         e.create_deployment(tfvars())
 
 
 def test_users_are_isolated(engine, settings, tfvars):
     dep_id = engine.create_deployment(tfvars())
     engine.db.conn.execute("INSERT INTO users (id, name, created_at) VALUES ('bob', 'Bob', 'now')")
-    bob = Engine(settings, user_id="bob")
-    assert bob.list() == []
-    with pytest.raises(StudioError, match="not found"):
-        bob.destroy(dep_id)
+    with Engine(settings, user_id="bob") as bob:
+        assert bob.list() == []
+        with pytest.raises(StudioError, match="not found"):
+            bob.destroy(dep_id)
 
 
 # --- AWS credentials check before Terraform (pre-flight) --------------------

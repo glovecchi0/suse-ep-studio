@@ -73,6 +73,8 @@ def run_terraform(
     except KeyboardInterrupt:
         proc.wait()
         raise
+    finally:
+        proc.stdout.close()  # the pipe to Terraform's output, once it has exited
 
 
 def terraform_output_json(settings: Settings, cwd: Path, env: dict[str, str]) -> dict:

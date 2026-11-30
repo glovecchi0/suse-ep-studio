@@ -15,7 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
-    "httpx>=0.27",
+    "httpx2>=2",  # HTTP client used by the FastAPI/Starlette TestClient
 ]
 
 [project.scripts]
@@ -33,3 +33,6 @@ ep_studio = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Any warning (deprecations included) fails the test run, locally and in the CI:
+# a warning today is a breakage after the next dependency upgrade.
+filterwarnings = ["error"]
