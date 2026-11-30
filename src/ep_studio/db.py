@@ -48,6 +48,16 @@ CREATE TABLE IF NOT EXISTS deployments (
     updated_at     TEXT NOT NULL
 );
 
+-- Web UI login sessions (GitHub). Only a SHA-256 hash of the cookie value is stored, so a copy of
+-- the database cannot be used to log in. is_admin is decided at login from the GitHub team.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash  TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id),
+    is_admin    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     deployment_id  TEXT NOT NULL REFERENCES deployments(id),
@@ -63,6 +73,10 @@ CREATE TABLE IF NOT EXISTS runs (
 MIGRATIONS = (
     # TTL: when the lab is destroyed automatically. NULL = never (labs created before the TTL existed).
     ("deployments", "expires_at", "TEXT"),
+    # GitHub login of web users (NULL for the local user). Users are keyed by GitHub's numeric id.
+    ("users", "login", "TEXT"),
+    # Who started a run: the owner, an admin (another user id) or the TTL reaper. NULL on old runs.
+    ("runs", "started_by", "TEXT"),
 )
 
 # Statuses in which cloud resources may still exist.
@@ -98,6 +112,53 @@ class Database:
     def close(self) -> None:
         self.conn.close()
 
+    # --- users and login sessions -----------------------------------------
+
+    def upsert_user(self, user_id: str, name: str, login: str | None) -> None:
+        self.conn.execute(
+            "INSERT INTO users (id, name, login, created_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (id) DO UPDATE SET name = excluded.name, login = excluded.login",
+            (user_id, name, login, now()),
+        )
+
+    def user_login(self, user_id: str) -> str:
+        """GitHub login of a user, for display (the id itself for the local user)."""
+        row = self.conn.execute("SELECT coalesce(login, id) AS login FROM users WHERE id = ?", (user_id,)).fetchone()
+        return row["login"] if row else user_id
+
+    def create_session(self, token_hash: str, user_id: str, is_admin: bool, expires_at: str) -> None:
+        self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))  # housekeeping
+        self.conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, is_admin, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (token_hash, user_id, int(is_admin), now(), expires_at),
+        )
+
+    def get_session(self, token_hash: str) -> sqlite3.Row | None:
+        """A session that has not expired yet, with its user's login and name."""
+        return self.conn.execute(
+            "SELECT s.*, u.login, u.name FROM sessions s JOIN users u ON u.id = s.user_id "
+            "WHERE s.token_hash = ? AND s.expires_at > ?",
+            (token_hash, now()),
+        ).fetchone()
+
+    def delete_session(self, token_hash: str) -> None:
+        self.conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def list_sessions(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT s.user_id, s.is_admin, s.created_at, s.expires_at, u.login FROM sessions s "
+            "JOIN users u ON u.id = s.user_id WHERE s.expires_at > ? ORDER BY s.created_at",
+            (now(),),
+        ).fetchall()
+
+    def delete_sessions(self, login: str | None = None) -> int:
+        """Log out one GitHub user (by login) or, with login=None, everybody. Returns how many sessions."""
+        if login is None:
+            return self.conn.execute("DELETE FROM sessions").rowcount
+        return self.conn.execute(
+            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE lower(login) = lower(?))", (login,)
+        ).rowcount
+
     # --- credentials -------------------------------------------------------
 
     def set_credentials(self, user_id: str, provider: str, ciphertext: bytes) -> None:
@@ -132,6 +193,29 @@ class Database:
         return self.conn.execute(
             "SELECT * FROM deployments WHERE id = ? AND user_id = ?", (deployment_id, user_id)
         ).fetchone()
+
+    def deployment_owner(self, deployment_id: str) -> str | None:
+        """Only for the web layer's access check (owner or admin): who owns a deployment."""
+        row = self.conn.execute("SELECT user_id FROM deployments WHERE id = ?", (deployment_id,)).fetchone()
+        return row["user_id"] if row else None
+
+    def list_all_deployments(self, include_destroyed: bool = False) -> list[sqlite3.Row]:
+        """Every user's deployments, with the owner's login (admin view)."""
+        sql = ("SELECT d.*, coalesce(u.login, u.id) AS owner_login FROM deployments d "
+               "JOIN users u ON u.id = d.user_id")
+        if not include_destroyed:
+            sql += " WHERE d.status != 'destroyed'"
+        return self.conn.execute(sql + " ORDER BY d.created_at DESC").fetchall()
+
+    def users_with_expired(self, at: str, statuses: tuple[str, ...]) -> list[str]:
+        """Users owning at least one deployment whose TTL ended (for the reaper, which serves everybody)."""
+        marks = ", ".join("?" for _ in statuses)
+        rows = self.conn.execute(
+            f"SELECT DISTINCT user_id FROM deployments WHERE expires_at IS NOT NULL AND expires_at <= ? "
+            f"AND status IN ({marks}) ORDER BY user_id",
+            (at, *statuses),
+        ).fetchall()
+        return [r["user_id"] for r in rows]
 
     def list_deployments(self, user_id: str, include_destroyed: bool = False) -> list[sqlite3.Row]:
         sql = "SELECT * FROM deployments WHERE user_id = ?"
@@ -173,10 +257,10 @@ class Database:
 
     # --- runs --------------------------------------------------------------
 
-    def start_run(self, deployment_id: str, action: str) -> int:
+    def start_run(self, deployment_id: str, action: str, started_by: str | None = None) -> int:
         cur = self.conn.execute(
-            "INSERT INTO runs (deployment_id, action, status, started_at) VALUES (?, ?, 'running', ?)",
-            (deployment_id, action, now()),
+            "INSERT INTO runs (deployment_id, action, status, started_at, started_by) VALUES (?, ?, 'running', ?, ?)",
+            (deployment_id, action, now(), started_by),
         )
         return int(cur.lastrowid)
 
@@ -187,8 +271,11 @@ class Database:
         )
 
     def list_runs(self, deployment_id: str) -> list[sqlite3.Row]:
+        # started_by_login: GitHub login of whoever started the run (or the raw value: 'local', 'ttl-reaper').
         return self.conn.execute(
-            "SELECT * FROM runs WHERE deployment_id = ? ORDER BY id", (deployment_id,)
+            "SELECT r.*, coalesce(u.login, r.started_by) AS started_by_login FROM runs r "
+            "LEFT JOIN users u ON u.id = r.started_by WHERE r.deployment_id = ? ORDER BY r.id",
+            (deployment_id,),
         ).fetchall()
 
     def get_run(self, run_id: int) -> sqlite3.Row | None:

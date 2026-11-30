@@ -1,5 +1,8 @@
 """A tiny stand-in for the terraform binary, mimicking what harvester-cloud does on disk.
 
+Used by the tests and by the demo (`studio web` without GitHub login): it never calls AWS and
+creates nothing outside its working directory. It is run as a script, not imported.
+
 - apply: writes terraform.tfstate, the generated SSH key and the kubeconfig into the cwd
   (like harvester-cloud does with path.cwd).
 - destroy: refuses to run if the SSH key file is missing, like the real project

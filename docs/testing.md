@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-73 passed in 9.68s
+87 passed in 11.81s
 ```
 
 Useful variants:
@@ -65,7 +65,8 @@ on our side yet, ignore that one warning explicitly in `pyproject.toml`, with a 
 
 ## The fake Terraform
 
-`tests/fake_terraform.py` replaces the `terraform` binary. It behaves on disk like harvester-cloud,
+`src/ep_studio/fake_terraform.py` replaces the `terraform` binary. It lives in the package, not in
+`tests/`, because the web demo (`studio web` without GitHub login) uses it too. It behaves on disk like harvester-cloud,
 which is what the Studio cares about:
 
 | Command | What the fake does |
@@ -83,8 +84,8 @@ Switches (environment variables):
 | `FAKE_TF_FAIL_DESTROY=1` | destroy fails (e.g. an AWS dependency error) |
 | `FAKE_TF_DELAY=<seconds>` | prints realistic progress lines slowly; used by the UI demo mode |
 
-The same fake is used by `scripts/dev-ui.sh` (demo mode): the UI you click in demo mode runs exactly
-the code paths the tests check.
+The same fake is used by the web demo (`studio web` without GitHub login, `scripts/dev-ui.sh`): the UI
+you click in the demo runs exactly the code paths the tests check.
 
 ## What each file tests
 
@@ -156,6 +157,7 @@ the code paths the tests check.
 | `test_failed_apply_then_retry` | failed apply visible with its error and log; retry through the API works |
 | `test_unknown_deployment` | unknown ids return 404 |
 | `test_ttl_create_extend_and_reaper` | `ttl` in create (bad value → 400), `extend` endpoint, the web reaper destroys only after expiry, as a normal job |
+| `test_web_without_login_is_only_a_demo` | without GitHub settings the web UI refuses the real settings; its demo settings use their own data folder and the fake terraform shipped with the Studio; a lab created there never reaches the real data folder; the demo folder can never be the real one |
 | `test_expired_credentials_are_refused_before_terraform` | `GET /api/credentials?check=true` reports the state; with expired credentials create, apply and destroy return 400 and change nothing |
 
 ### `test_ui.py`: the web pages
@@ -171,6 +173,24 @@ the code paths the tests check.
 | `test_stream_after_waits_for_the_new_run` | after clicking Destroy, the live log follows the new destroy run, not the old apply |
 | `test_ttl_in_pages` | TTL choice in the Create form, *Auto-destroy* column and **+24h** in the list, Extend on the lab page, "expired" notices |
 | `test_credentials_badge_and_expired_credentials` | the top-bar badge and the credentials page show none / valid / expired; with expired credentials Create shows the error and Destroy is refused |
+
+### `test_auth.py`: login and who sees what
+
+GitHub is replaced by `FakeGitHub` (the same one as the demo mode): no network.
+
+| Test | Checks that… |
+|---|---|
+| `test_every_page_and_endpoint_needs_a_session` | without a session pages redirect to `/login` (keeping where you were going), the API answers 401, HTMX actions get a redirect to the login; only `/login` and `/static` are public |
+| `test_login_flow_opens_a_session_and_keeps_no_token` | the full login dance works, the GitHub token is revoked right away, only a hash of the cookie is stored |
+| `test_login_refusals` | someone in no team is refused; a callback with a forged or expired `state`, or cancelled on GitHub, opens nothing; no redirect to another site after the login |
+| `test_logout_and_expiry_end_the_session` | after logout or after 12 h the old cookie is useless |
+| `test_cross_site_posts_are_refused` (+ `_in_local_mode_too`) | a POST/PUT from a page of another site is refused, also without login |
+| `test_users_see_only_their_own_labs_and_credentials` | another user's lab is "not found" for every page and endpoint; credentials are per user; prefixes are unique per user |
+| `test_admin_only_views_other_users_labs` | an admin lists every lab with its owner (GitHub profile link), sees its status and log, and nothing more: no password, kubeconfig, destroy, extend or retry, from the API or the pages; the owner still manages it and the run records who started it |
+| `test_reaper_serves_every_user` | the TTL reaper destroys expired labs of web users too, recorded as `ttl-reaper` |
+| `test_listen_address_and_settings_rules` | no non-localhost address without login, demo login localhost only, warning without HTTPS, half GitHub configuration refused |
+| `test_sessions_command` | `studio sessions` lists, revokes one user, revokes everybody |
+| `test_github_client` | the real GitHub client builds the right requests and reads GitHub's answers right (token, profile, team membership active/pending/absent, errors, revoke), with `urlopen` replaced by canned answers |
 
 ## Regression tests
 
@@ -190,7 +210,7 @@ Problems met during the first real runs, and the test that now guards each one:
 When the behaviour of the Studio changes, a test changes with it:
 
 - lifecycle (apply, destroy, storage, crypto) → `test_engine.py`;
-- a new input, endpoint or page → `test_web.py` / `test_ui.py`;
+- a new input, endpoint or page → `test_web.py` / `test_ui.py`, plus who may reach it in `test_auth.py`;
 - a CLI command → `test_cli.py`;
 - a new failure mode of harvester-cloud → teach it to `fake_terraform.py` first, then test it.
 

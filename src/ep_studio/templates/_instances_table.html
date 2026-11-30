@@ -1,17 +1,19 @@
+{% macro owner_link(login) %}{% if login and login != 'local' %}<a href="https://github.com/{{ login }}" target="_blank" rel="noopener" title="GitHub profile: contact the owner there">@{{ login }} ↗</a>{% else %}{{ login }}{% endif %}{% endmacro %}
 {% if deployments %}
-{% for d in deployments if d.status not in ('destroyed', 'destroying') and ttl_soon(d.expires_at) %}
+{% for d in deployments if d.status not in ('destroyed', 'destroying') and ttl_soon(d.expires_at) and (not user or d.user_id == user.id) %}
   <p class="notice warn"><strong>{{ d.name }}</strong> will be destroyed automatically in {{ ttl_remaining(d.expires_at) }}.
     <a href="/instances/{{ d.id }}">Extend it</a> to keep it.</p>
 {% endfor %}
 <div class="overflow-auto">
 <table class="striped">
   <thead>
-    <tr><th>Name</th><th>Status</th><th>Prefix</th><th>Region</th><th>Auto-destroy</th><th>Harvester</th><th>Created</th></tr>
+    <tr><th>Name</th>{% if everyone %}<th>Owner</th>{% endif %}<th>Status</th><th>Prefix</th><th>Region</th><th>Auto-destroy</th><th>Harvester</th><th>Created</th></tr>
   </thead>
   <tbody>
   {% for d in deployments %}
     <tr>
       <td><a href="/instances/{{ d.id }}"><strong>{{ d.name }}</strong></a><br><small class="muted">{{ d.id }}</small></td>
+      {% if everyone %}<td>{{ owner_link(d.owner_login) }}</td>{% endif %}
       <td><span class="badge {{ badge(d.status) }}">{{ d.status }}</span></td>
       <td><code>{{ d.prefix }}</code></td>
       <td>{{ d.region }}</td>
@@ -21,8 +23,10 @@
         {% else %}
           <span class="{{ 'bad' if ttl_expired(d.expires_at) else ('warn' if ttl_soon(d.expires_at) else '') }}" title="{{ d.expires_at }}">
             {% if ttl_expired(d.expires_at) %}expired{% else %}in {{ ttl_remaining(d.expires_at) }}{% endif %}</span>
+          {% if not user or d.user_id == user.id %}
           <button class="outline secondary small" title="Postpone the automatic destroy by 24h"
                   hx-post="/instances/{{ d.id }}/extend" hx-vals='{"ttl": "24h"}' hx-swap="none">+24h</button>
+          {% endif %}
         {% endif %}
       </td>
       <td>{% if d.outputs.harvester_url %}<a href="{{ d.outputs.harvester_url }}" target="_blank" rel="noopener">open ↗</a>{% else %}<span class="muted">-</span>{% endif %}</td>

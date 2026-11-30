@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 DEFAULT_SOURCE = "https://github.com/rancher/harvester-cloud.git"
@@ -28,6 +29,41 @@ class Settings:
     verify_credentials: bool = True
     # Seconds between two TTL checks of `studio web` (destroys expired labs). 0 disables the reaper.
     reaper_interval: int = 60
+    # --- web UI login (GitHub OAuth App). All unset = local mode: no login, user `local`, 127.0.0.1 only.
+    github_client_id: str | None = None
+    github_client_secret: str | None = None  # from the environment / a Kubernetes Secret, never stored
+    # Who may log in: members of these teams of this GitHub organisation. Admins see and manage every lab.
+    github_org: str | None = None
+    github_team: str = "studio-users"
+    github_admin_team: str = "studio-admins"
+    # External URL of the Studio (e.g. https://studio.example.com) when it runs behind a proxy;
+    # used for the OAuth callback and the same-origin check. Default: the URL of the request.
+    public_url: str | None = None
+    # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
+    fake_github: bool = False
+    # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
+    # Set only by demo_settings(); the CLI is never a demo.
+    demo: bool = False
+
+    @property
+    def auth_mode(self) -> str:
+        """"github" (login required), "fake" (demo login) or "local" (no login, single local user)."""
+        if self.fake_github:
+            return "fake"
+        if self.github_client_id or self.github_client_secret or self.github_org:
+            return "github"
+        return "local"
+
+    def check_auth(self) -> None:
+        """Refuse half-configured login settings: a typo must not silently open the UI to everybody."""
+        if self.fake_github and (self.github_client_id or self.github_client_secret):
+            raise ValueError("EP_STUDIO_FAKE_GITHUB is for the demo: unset it or the EP_STUDIO_GITHUB_* variables")
+        if self.auth_mode == "github":
+            missing = [name for name, value in (("EP_STUDIO_GITHUB_CLIENT_ID", self.github_client_id),
+                                                ("EP_STUDIO_GITHUB_CLIENT_SECRET", self.github_client_secret),
+                                                ("EP_STUDIO_GITHUB_ORG", self.github_org)) if not value]
+            if missing:
+                raise ValueError(f"GitHub login is half configured: set {', '.join(missing)} too")
 
     @property
     def db_path(self) -> Path:
@@ -62,6 +98,28 @@ class Settings:
         return self.cache_dir / "terraform-plugins"
 
 
+FAKE_TERRAFORM = Path(__file__).parent / "fake_terraform.py"
+DEFAULT_DEMO_HOME = Path.home() / ".ep-studio-dev"
+
+
+def demo_settings(settings: Settings) -> Settings:
+    """The same settings, turned into a harmless demo: nothing real can be created.
+
+    - its own data folder (EP_STUDIO_DEMO_HOME, default ~/.ep-studio-dev), never the real one:
+      a fake destroy of a real lab would mark it destroyed while it keeps running (and costing) on AWS;
+    - always the fake Terraform shipped with the Studio, whatever EP_STUDIO_TERRAFORM_BIN says;
+    - no AWS credentials check: any text is accepted as credentials.
+    """
+    home = Path(os.environ.get("EP_STUDIO_DEMO_HOME") or DEFAULT_DEMO_HOME).expanduser()
+    if home.resolve() == settings.home.resolve():
+        raise ValueError(f"the demo needs its own data folder, not {home}: set EP_STUDIO_DEMO_HOME to another one")
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    wrapper = home / "fake-terraform"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_TERRAFORM}" "$@"\n')
+    wrapper.chmod(0o755)
+    return replace(settings, home=home, terraform_bin=str(wrapper), verify_credentials=False, demo=True)
+
+
 def load_settings() -> Settings:
     """Build Settings from EP_STUDIO_* environment variables."""
     home = Path(os.environ.get("EP_STUDIO_HOME", Path.home() / ".ep-studio")).expanduser()
@@ -71,4 +129,11 @@ def load_settings() -> Settings:
         source=os.environ.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
         verify_credentials=not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"),
         reaper_interval=int(os.environ.get("EP_STUDIO_REAPER_INTERVAL", "60")),
+        github_client_id=os.environ.get("EP_STUDIO_GITHUB_CLIENT_ID") or None,
+        github_client_secret=os.environ.get("EP_STUDIO_GITHUB_CLIENT_SECRET") or None,
+        github_org=os.environ.get("EP_STUDIO_GITHUB_ORG") or None,
+        github_team=os.environ.get("EP_STUDIO_GITHUB_TEAM") or "studio-users",
+        github_admin_team=os.environ.get("EP_STUDIO_GITHUB_ADMIN_TEAM") or "studio-admins",
+        public_url=(os.environ.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
+        fake_github=os.environ.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
     )

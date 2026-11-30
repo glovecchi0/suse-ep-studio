@@ -181,5 +181,6 @@ excluded: a retried apply may still need the file to upload it to S3.
 ## What is never in storage
 
 - `master.key`: next to the DB, not in storage (see the README).
-- AWS credentials: encrypted in the DB (`studio.db`), not in storage.
+- AWS credentials: encrypted in the DB (`studio.db`), not in storage, one set per user.
+- Web login sessions: in the DB, only as a SHA-256 hash of the cookie. No GitHub token is stored.
 - `.terraform/` provider binaries: shared cache in `~/.ep-studio/cache/terraform-plugins`.

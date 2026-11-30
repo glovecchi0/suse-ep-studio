@@ -224,8 +224,8 @@ On-demand instances cost money every hour: destroy the lab as soon as you are do
 
 If you forget, the Studio destroys it for you when its **TTL** ends: **24 hours** after the deploy by
 default. Need the lab longer? Deploy it with a longer TTL (`--ttl 3d`) or extend it
-(`studio extend hc-426d1b81 --ttl 24h`). The automatic destroy runs while `studio web` is running, or
-when you run `studio reap`, and needs valid AWS credentials at that moment (see
+(`studio extend hc-426d1b81 --ttl 24h`). The automatic destroy runs when you run `studio reap` (by hand or from
+cron), or while `studio web` **with GitHub login** is running on the same `~/.ep-studio`, and needs valid AWS credentials at that moment (see
 [Auto-destroy](../README.md#auto-destroy-ttl)).
 
 ```bash

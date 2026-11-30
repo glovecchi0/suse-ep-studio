@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Log in · SUSE EP Studio{% endblock %}
+{% block content %}
+<article class="login">
+  <header><strong>Log in to SUSE EP Studio</strong></header>
+  {% if error %}<p class="notice bad">{{ error }}</p>{% endif %}
+  <p>Use your GitHub account. Access is for members of the <code>{{ team }}</code> and
+    <code>{{ admin_team }}</code> teams of the <code>{{ org }}</code> organisation.</p>
+  <p><a href="/auth/login?next={{ next_url | urlencode }}" role="button">Log in with GitHub</a></p>
+  <small class="muted">The Studio only reads who you are and your team membership, once, at login: it does not
+    keep any GitHub token. Your session lasts 12 hours.</small>
+</article>
+{% endblock %}

@@ -1,11 +1,17 @@
+{% macro owner_link(login) %}{% if login and login != 'local' %}<a href="https://github.com/{{ login }}" target="_blank" rel="noopener" title="GitHub profile: contact the owner there">@{{ login }} ↗</a>{% else %}{{ login }}{% endif %}{% endmacro %}
 <div class="row">
   <hgroup>
     <h2>{{ dep.name }}</h2>
-    <p><code>{{ dep.id }}</code> · prefix <code>{{ dep.prefix }}</code> · {{ dep.region }}</p>
+    <p>{% if not is_owner %}owner <strong>{{ owner_link(owner_login) }}</strong> · {% endif %}<code>{{ dep.id }}</code> · prefix <code>{{ dep.prefix }}</code> · {{ dep.region }}</p>
   </hgroup>
   <span class="badge big {{ badge(dep.status) }}">{{ dep.status }}</span>
 </div>
 
+{% if not is_owner %}
+  <p class="notice warn">Admin view, read only: this lab belongs to {{ owner_link(owner_login) }} and runs in their AWS
+    account. Only they can extend, retry or destroy it, or see its password and kubeconfig: contact them if
+    something needs doing.</p>
+{% endif %}
 {% if dep.last_error %}
   <p class="notice bad">{{ dep.last_error }}</p>
 {% endif %}
@@ -30,7 +36,7 @@
     {% else %}
       <p class="muted">Available when the lab is active.</p>
     {% endif %}
-    {% if dep.status != 'destroyed' %}
+    {% if dep.status != 'destroyed' and is_owner %}
       <div id="secrets">
         <button class="outline secondary small" hx-get="/instances/{{ dep.id }}/secrets" hx-target="#secrets">Show Harvester password</button>
       </div>
@@ -49,18 +55,20 @@
           <small class="muted">({{ dep.expires_at }})</small>
         {% else %}<span class="muted">No automatic destroy (created before TTLs existed).</span>{% endif %}
       </p>
+      {% if is_owner %}
       <form class="ttl-form" hx-post="/instances/{{ dep.id }}/extend" hx-target="#summary" hx-disabled-elt="find button">
         <select name="ttl" aria-label="Time to add">
           {% for c in ttl_choices %}<option value="{{ c }}" {% if c == ttl_default %}selected{% endif %}>+{{ c }}</option>{% endfor %}
         </select>
         <button class="outline secondary">{% if dep.expires_at %}Extend{% else %}Set TTL{% endif %}</button>
       </form>
+      {% endif %}
     {% endif %}
     {% if busy %}
       <p aria-busy="true">Terraform is running…</p>
     {% elif dep.status == 'destroyed' %}
       <p class="muted">Destroyed. Nothing is left in the cloud; only the logs are kept.</p>
-    {% else %}
+    {% elif is_owner %}
       {% if dep.status in ('failed', 'interrupted') %}
         <p><button class="outline" hx-post="/instances/{{ dep.id }}/apply" hx-target="#action-msg">Retry apply</button></p>
       {% endif %}
@@ -79,11 +87,11 @@
     <tr><th>Updated</th><td>{{ dep.updated_at }}</td></tr>
   </table>
   <table class="striped">
-    <thead><tr><th>Run</th><th>Action</th><th>Status</th><th>Started</th><th>Finished</th><th></th></tr></thead>
+    <thead><tr><th>Run</th><th>Action</th><th>By</th><th>Status</th><th>Started</th><th>Finished</th><th></th></tr></thead>
     <tbody>
     {% for r in runs %}
       <tr>
-        <td>#{{ r.id }}</td><td>{{ r.action }}</td>
+        <td>#{{ r.id }}</td><td>{{ r.action }}</td><td>{{ r.started_by_login or '-' }}</td>
         <td><span class="badge {{ 'ok' if r.status == 'succeeded' else ('busy' if r.status == 'running' else 'bad') }}">{{ r.status }}</span></td>
         <td>{{ r.started_at }}</td><td>{{ r.finished_at or '…' }}</td>
         <td><a href="/api/deployments/{{ dep.id }}/logs?run={{ r.id }}" target="_blank">full log</a></td>

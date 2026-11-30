@@ -8,11 +8,18 @@
 
 <label class="inline">
   <input type="checkbox" name="all" value="true"
-         hx-get="/instances/table" hx-target="#instances" hx-include="this">
+         hx-get="/instances/table" hx-target="#instances" hx-include="[name=all], [name=everyone]">
   show destroyed
 </label>
+{% if user and user.is_admin %}
+<label class="inline">
+  <input type="checkbox" name="everyone" value="true"
+         hx-get="/instances/table" hx-target="#instances" hx-include="[name=all], [name=everyone]">
+  all users (admin)
+</label>
+{% endif %}
 
-<div id="instances" hx-get="/instances/table" hx-trigger="every 5s, lab-extended from:body" hx-include="[name=all]">
+<div id="instances" hx-get="/instances/table" hx-trigger="every 5s, lab-extended from:body" hx-include="[name=all], [name=everyone]">
   {% include "_instances_table.html" %}
 </div>
 {% endblock %}

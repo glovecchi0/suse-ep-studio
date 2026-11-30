@@ -46,6 +46,9 @@ PROVIDER = "aws"
 # reason other than credentials needs a human to read the log first (the UI shows it).
 REAPABLE_STATUSES = ("pending", "active", "failed", "interrupted")
 
+# Recorded as `started_by` on the runs of automatic destroys.
+REAPER_ACTOR = "ttl-reaper"
+
 # Serialises workdir preparation + `terraform init` across threads (web UI jobs).
 _PREPARE_LOCK = threading.Lock()
 
@@ -100,9 +103,18 @@ def _write_private(path: Path, data: bytes) -> None:
 
 
 class Engine:
-    def __init__(self, settings: Settings, user_id: str = LOCAL_USER_ID, storage: Storage | None = None) -> None:
+    def __init__(
+        self, settings: Settings, user_id: str = LOCAL_USER_ID, storage: Storage | None = None,
+        actor: str | None = None,
+    ) -> None:
+        """An engine works on the deployments and credentials of `user_id`, and nobody else's.
+
+        `actor` is who asks for the operations, recorded on each run: the owner (default), an admin
+        acting on another user's lab from the web UI, or the TTL reaper.
+        """
         self.settings = settings
         self.user_id = user_id
+        self.actor = actor or user_id
         self.db = Database(settings.db_path)
         self.db.init_schema()
         self.storage = storage or LocalStorage(settings.storage_dir)
@@ -285,7 +297,7 @@ class Engine:
             self.db.unlock(dep["id"])
             raise StudioError(f"leftover workdir {workdir}: run 'studio recover' first")
 
-        run_id = self.db.start_run(dep["id"], action)
+        run_id = self.db.start_run(dep["id"], action, self.actor)
         self.settings.live_logs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         log_path = self.settings.live_logs_dir / f"{dep['id']}-{run_id}.log"
         sess = _Session(workdir=workdir, log_path=log_path, run_id=run_id)
@@ -421,6 +433,23 @@ class Engine:
         for r in rows:
             messages.append(f"{r['id']}: TTL expired ({r['expires_at']}), destroying")
             start_destroy(r["id"])
+        return messages
+
+    @staticmethod
+    def reap_all(settings: Settings, start_destroy: Callable[[str, str], object]) -> list[str]:
+        """`reap` for every user: the TTL applies to all labs, whoever owns them.
+
+        start_destroy(user_id, deployment_id) runs the destroy as that user (with their AWS credentials).
+        """
+        db = Database(settings.db_path)
+        try:
+            owners = db.users_with_expired(ttl.now().isoformat(), REAPABLE_STATUSES)
+        finally:
+            db.close()
+        messages: list[str] = []
+        for owner in owners:
+            with Engine(settings, owner, actor=REAPER_ACTOR) as e:
+                messages += e.reap(lambda dep_id, owner=owner: start_destroy(owner, dep_id))
         return messages
 
     def _tfvars(self, dep: sqlite3.Row) -> bytes:

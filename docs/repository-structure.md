@@ -11,8 +11,8 @@ For *using* the Studio see [getting-started.md](getting-started.md); for what is
 One Python package, `ep_studio`, with a single **engine** and two thin front-ends on top of it:
 
 ```
-   browser ──HTTP──▶  ui.py   (HTML pages, HTMX)  ─┐
-                      web.py  (JSON API, jobs, SSE) ┤
+   browser ──HTTP──▶  ui.py   (HTML pages, HTMX)  ─┐   both ask auth.py: who is logged in
+                      web.py  (JSON API, jobs, SSE) ┤   (GitHub), may they do this?
    terminal ────────▶ cli.py  (`studio` command)  ─┤
                                                    ▼
                                     engine.py  (deploy / destroy lifecycle)
@@ -46,7 +46,7 @@ suse-ep-studio/
 ```
 
 Not in the repository, but created at runtime: `~/.ep-studio/` (real data: master key, DB, encrypted
-archives), `~/.ep-studio-dev/` (demo mode data), `.venv/` (Python virtualenv).
+archives), `~/.ep-studio-dev/` (web demo data, `EP_STUDIO_DEMO_HOME`), `.venv/` (Python virtualenv).
 
 ## `src/ep_studio/`: the application
 
@@ -57,13 +57,14 @@ archives), `~/.ep-studio-dev/` (demo mode data), `.venv/` (Python virtualenv).
 | **`engine.py`** | The heart of the Studio. `Engine.create_deployment` / `create_lab` register a deployment; `apply` and `destroy` run Terraform; `recover` repairs what a crash left behind; `outputs`, `log`, `kubeconfig`, `lab_secrets` read results back. The module docstring describes the 5-step lifecycle of every operation. | understand or change how a deployment works |
 | `crypto.py` | AES-256-GCM encryption with envelope keys: the master key wraps a per-deployment data key. `init_master_key` / `load_master_key` handle the key file or `EP_STUDIO_MASTER_KEY`. | touch anything security-related |
 | `storage.py` | Where encrypted blobs go. `LocalStorage` is a folder; an S3 (Garage) implementation with the same 4 methods (`put`, `get`, `delete`, `exists`) will replace it. | add S3 / Garage |
-| `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`. Every query is scoped by `user_id`. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
+| `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`, `sessions` (web logins, hashed). Every user query is scoped by `user_id`; the few that are not (admin list, owner lookup, reaper, recover) say so. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
 | `source.py` | Gets harvester-cloud (`main`) into a workdir: cached git clone + `git archive` of `modules/` and `projects/`. | change what is copied from upstream |
 | `runner.py` | Runs `terraform` as a subprocess with a clean environment (only the user's AWS credentials), streams every line to the log, handles Ctrl-C gracefully. | change how Terraform is invoked |
 | `ttl.py` | Time to live of a lab: parsing `24h` / `3d`, expiry and extend arithmetic, "expires in" text. Pure functions, no I/O | change the TTL rules or the UI choices |
 | `lab.py` | The simplified lab used by the UI: the 4 inputs (`LabSpec`), their validation, the allowed regions and node counts, tfvars generation and the generated Harvester password/token. | add or change a UI input |
 | `credentials.py` | Parses AWS credentials pasted from the AWS access portal (env-variables, credentials-file or PowerShell format). | support another credentials format |
-| `config.py` | `Settings`: all paths under `~/.ep-studio` and the `EP_STUDIO_*` environment variables. | add a setting or a path |
+| `config.py` | `Settings`: all paths under `~/.ep-studio` and the `EP_STUDIO_*` environment variables, including the GitHub login ones (`auth_mode`: local / github / fake). `demo_settings` turns settings into the harmless web demo (own folder, fake Terraform, no AWS). | add a setting or a path |
+| `fake_terraform.py` | A stand-in for the `terraform` binary that mimics harvester-cloud on disk (state, `.pem`, kubeconfig in the workdir; refuses to destroy without the `.pem`). Run as a script by the tests and by the web demo, never imported. `FAKE_TF_FAIL_APPLY`, `FAKE_TF_FAIL_DESTROY` simulate failures; `FAKE_TF_DELAY` makes runs slow and chatty. | teach the tests a new harvester-cloud behaviour |
 
 **How an `apply` flows through these files** (`engine.py` → `Engine.apply`):
 
@@ -79,8 +80,9 @@ archives), `~/.ep-studio-dev/` (demo mode data), `.venv/` (Python virtualenv).
 | File | Role |
 |---|---|
 | `cli.py` | The `studio` command (`argparse`). One `cmd_*` function per subcommand; `build_parser` lists them all. Also enforces the `<name>-kubeconfig.yml` naming convention. |
-| `web.py` | FastAPI application (`create_app`). JSON API under `/api/...`, the `Jobs` class that runs apply/destroy in background threads, the `Reaper` thread that destroys labs whose TTL expired (every minute), and `_log_events`, the Server-Sent Events log stream (tails the live log, then finishes from the encrypted one). Started by `studio web`. |
-| `ui.py` | The HTML pages: `/credentials`, `/instances`, `/instances/{id}`, `/create`. Calls the engine directly and reuses `Jobs` from `web.py`. Some routes (`/instances/table`, `/instances/{id}/summary`, `/instances/{id}/secrets`, the POSTs) return page fragments that HTMX swaps in place. |
+| `auth.py` | The web login: `GitHubOAuth` (the real github.com, standard library only), `FakeGitHub` (demo and tests), the login check (`login_with_code`: user or admin team?), sessions (`start_session`, `session_user`, `end_session`) and the access rule `resolve_owner` (own labs; admins can also view every lab, never act on it or see its secrets). The module docstring describes the login step by step. |
+| `web.py` | FastAPI application (`create_app`). The login middleware (every request needs a session, except `/login`, `/auth/...`, `/static/`; cross-site POSTs refused), JSON API under `/api/...`, the `Jobs` class that runs apply/destroy in background threads, the `Reaper` thread that destroys labs whose TTL expired (every minute), and `_log_events`, the Server-Sent Events log stream (tails the live log, then finishes from the encrypted one). Started by `studio web`: with GitHub login for real, otherwise as the demo (`web_settings`), which refuses non-localhost addresses (`check_listen_address`). |
+| `ui.py` | The HTML pages: `/login` and the GitHub redirects (`/auth/login`, `/auth/callback`, `/logout`), `/credentials`, `/instances`, `/instances/{id}`, `/create`. Calls the engine directly and reuses `Jobs` from `web.py`. Some routes (`/instances/table`, `/instances/{id}/summary`, `/instances/{id}/secrets`, the POSTs) return page fragments that HTMX swaps in place. |
 
 ### `templates/`: the web pages (Jinja2)
 
@@ -89,7 +91,8 @@ Full pages extend `base.html` (top bar, navigation, CSS/JS includes). Files star
 
 | Template | Used for |
 |---|---|
-| `base.html` | layout shared by every page |
+| `base.html` | layout shared by every page (navigation, logged-in user, Log out) |
+| `login.html`, `fake_github.html` | login page; the fake GitHub "Authorize" page of the demo mode |
 | `credentials.html`, `_credentials_status.html` | Cloud credentials page; status box refreshed after saving |
 | `instances.html`, `_instances_table.html` | lab list; the table re-renders every 5 s |
 | `instance.html`, `_instance_summary.html`, `_secrets.html` | lab page: summary (status, URLs, actions, runs), password reveal |
@@ -113,20 +116,21 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 
 | File | Covers |
 |---|---|
-| `fake_terraform.py` | **Not a test**: a stand-in for the `terraform` binary that mimics harvester-cloud on disk (writes the state, the `.pem` and the kubeconfig in the workdir, refuses to destroy without the `.pem`). `FAKE_TF_FAIL_APPLY`, `FAKE_TF_FAIL_DESTROY` simulate failures; `FAKE_TF_DELAY` makes runs slow and chatty for UI work. |
-| `conftest.py` | Shared fixtures: temporary `EP_STUDIO_HOME`, a fake harvester-cloud checkout, the fake terraform wrapper, an engine with credentials. |
+| `conftest.py` | Shared fixtures: temporary `EP_STUDIO_HOME` and `EP_STUDIO_DEMO_HOME`, a fake harvester-cloud checkout, a wrapper around `src/ep_studio/fake_terraform.py`, an engine with credentials, `web_settings` for web tests. |
 | `test_crypto.py` | encryption round trip, tamper detection, master key file |
 | `test_engine.py` | the lifecycle: deploy/destroy from the archive, failures and retries, locks, crash recovery, tfvars rules, user isolation, credentials check, TTL and reaper |
 | `test_cli.py` | credentials from env/profile (long session tokens), STS verification, kubeconfig naming, TTL commands |
 | `test_ttl.py` | TTL parsing and expiry arithmetic |
 | `test_web.py` | JSON API: credentials, validation, full lifecycle with the log stream, two labs in parallel |
 | `test_ui.py` | HTML pages and forms, destroy confirmation, retry button, log stream after an action |
+| `test_auth.py` | GitHub login (fake GitHub), sessions, users isolated, admin rights, cross-site requests, listen address, the real GitHub client against canned answers |
 
 ## `docs/`
 
 | File | For whom |
 |---|---|
 | `getting-started.md` | users: first lab on AWS with the CLI, with real outputs and troubleshooting |
+| `github-login.md` | whoever runs the Studio: GitHub organisation, teams, OAuth App, first login, troubleshooting |
 | `storage-lifecycle.md` | users and contributors: what is saved, when, and how the kubeconfig is handled |
 | `repository-structure.md` | contributors: this page |
 | `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one, the CI |
@@ -135,7 +139,7 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 
 | File | Role |
 |---|---|
-| `dev-ui.sh` | Starts the web UI in **demo mode**: separate data folder `~/.ep-studio-dev`, fake terraform with `FAKE_TF_DELAY`, no AWS calls, any credentials accepted. The fastest way to work on the UI. |
+| `dev-ui.sh` | Shortcut for the web **demo** with the fake GitHub login (alice, bob, carol the admin, mallory refused): `studio web` with `EP_STUDIO_FAKE_GITHUB=1` and any real `EP_STUDIO_GITHUB_*` removed. The demo itself (own data folder, fake terraform, no AWS) is what `studio web` does without GitHub settings. |
 
 ## Where to start, by task
 
@@ -149,15 +153,19 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | add a CLI command | `cli.py` (`cmd_*` + `build_parser`) |
 | support S3 / Garage | `storage.py` (new class with the same 4 methods) |
 | move to Postgres | `db.py` |
-| add login (GitHub OAuth) | `web.py` / `ui.py` (who is the user), then pass `user_id` to `Engine` |
+| change who may log in or what admins can do | `auth.py` (`login_with_code`, `resolve_owner`) |
+| add an API token for scripts | `web.py` (`authenticate` middleware), `auth.py` |
 | run Terraform somewhere else (Kubernetes Jobs) | `runner.py` and `Jobs` in `web.py` |
-| test without AWS | `tests/fake_terraform.py`, `scripts/dev-ui.sh` |
+| test without AWS | `src/ep_studio/fake_terraform.py`, `studio web` without GitHub settings, `scripts/dev-ui.sh` |
 
 ## Conventions
 
 - **Secrets never in clear at rest**: anything sensitive goes through `crypto.encrypt` before
   `storage` or `db`. Plaintext exists only under `runs/` and `live-logs/` while Terraform runs.
 - **Engine first**: logic goes in the engine; front-ends stay thin.
-- **Per-user scoping**: every DB read of a deployment goes through `user_id`.
+- **Per-user scoping**: every DB read of a deployment goes through `user_id`. The web layer picks the
+  user from the session and, for a lab, its owner through `auth.resolve_owner`, then builds
+  `Engine(settings, owner, actor=<who asked>)`: an engine never mixes two users. Only the owner
+  changes a lab; admins only read.
 - **Kubeconfig files** handed to users are always named `<name>-kubeconfig.yml` (git-ignored).
 - **Tests use the fake terraform**: a change to the lifecycle comes with a test in `test_engine.py`.

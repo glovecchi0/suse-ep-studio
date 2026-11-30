@@ -65,3 +65,9 @@ article.log [data-step] { font-family: var(--pico-font-family-monospace); overfl
 .ttl-form { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0; }
 .ttl-form select, .ttl-form button { width: auto; margin-bottom: 0; }
 button.small { padding: 0.1rem 0.5rem; font-size: 0.8rem; margin: 0; }
+
+/* Login and the user box in the top bar. */
+article.login { max-width: 40rem; margin: 2rem auto; }
+.whoami { display: inline-flex; align-items: center; gap: 0.5rem; }
+.whoami form { margin: 0; }
+.whoami button { margin: 0; }

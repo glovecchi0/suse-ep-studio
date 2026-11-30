@@ -13,17 +13,29 @@
   <header class="container topbar">
     <nav>
       <ul><li><a href="/instances" class="brand"><strong>SUSE EP Studio</strong></a> <small class="muted">harvester-cloud · AWS</small></li></ul>
+      {% if user %}
       <ul>
         <li><a href="/instances" {% if nav == 'instances' %}aria-current="page"{% endif %}>Instances</a></li>
         <li><a href="/create" {% if nav == 'create' %}aria-current="page"{% endif %}>Create</a></li>
         <li><a href="/credentials" {% if nav == 'credentials' %}aria-current="page"{% endif %}>Cloud credentials</a></li>
         <li id="creds-badge" hx-get="/credentials/badge" hx-trigger="load, every 300s, credentials-changed from:body" hx-swap="innerHTML"></li>
+        {% if not user.is_local %}
+        <li class="whoami">
+          <span title="{{ user.name }}">@{{ user.login }}</span>{% if user.is_admin %} <span class="badge busy">admin</span>{% endif %}
+          <form method="post" action="/logout"><button class="outline secondary small">Log out</button></form>
+        </li>
+        {% endif %}
       </ul>
+      {% endif %}
     </nav>
   </header>
   <main class="container">
+    {% if demo_mode %}
+    <p class="notice warn demo-banner"><strong>DEMO</strong>: fake Terraform, no AWS, nothing real is created.
+      Any text is accepted as credentials: do not paste real ones. Real labs: GitHub login or the CLI.</p>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="container muted"><small>{% if demo_mode %}<strong>DEMO mode</strong> (fake Terraform, no AWS) · {% endif %}Local single-user mode · data in {{ studio_home }} · <a href="/docs">API</a></small></footer>
+  <footer class="container muted"><small>{% if demo_mode %}<strong>DEMO mode</strong> (fake Terraform, no AWS) · {% endif %}{% if auth_mode == 'local' %}no login, localhost only{% elif auth_mode == 'fake' %}fake GitHub login{% else %}GitHub login{% endif %} · data in {{ studio_home }} · <a href="/docs">API</a></small></footer>
 </body>
 </html>

@@ -1,10 +1,12 @@
 # SUSE EP Studio
 
-Web front-end (coming) and engine to deploy and destroy
+Web UI, API and CLI to deploy and destroy
 [harvester-cloud](https://github.com/rancher/harvester-cloud) labs without touching Terraform.
 
-**Current stage: step 1, the engine + CLI.** Scope: one local user, AWS only, `projects/aws` of
-harvester-cloud, always from the **`main` branch** of the upstream GitHub repo.
+**Current stage: step 3, login with GitHub.** Scope: AWS only, `projects/aws` of harvester-cloud,
+always from the **`main` branch** of the upstream GitHub repo. Real labs come from the web UI with
+GitHub login (one workspace per user, admins) or from the CLI (local, single user). The web UI
+without login is **only a demo**: nothing real is created (see [Login](#login-github)).
 
 **New here?** Follow [docs/getting-started.md](docs/getting-started.md): a full walkthrough with the
 outputs of a real run. What is stored, and when, is explained in
@@ -56,6 +58,11 @@ Nothing needs to be exported for normal use: the defaults are right.
 | `EP_STUDIO_HOME` | `~/.ep-studio` | to keep Studio data somewhere else (e.g. a second, separate environment) |
 | `EP_STUDIO_TERRAFORM_BIN` | `terraform` | if `terraform` is not in your `PATH`, or to use a specific version |
 | `EP_STUDIO_MASTER_KEY` | (unset) | base64 master key instead of `master.key`. Meant for Kubernetes (from a Secret) |
+| `EP_STUDIO_GITHUB_CLIENT_ID`, `EP_STUDIO_GITHUB_CLIENT_SECRET`, `EP_STUDIO_GITHUB_ORG` | (unset) | turn on the GitHub login of the web UI (all three together, see [Login](#login-github)) |
+| `EP_STUDIO_GITHUB_TEAM`, `EP_STUDIO_GITHUB_ADMIN_TEAM` | `studio-users`, `studio-admins` | the teams of that org whose members may log in, as users or as admins |
+| `EP_STUDIO_PUBLIC_URL` | (unset) | the Studio's external URL (e.g. `https://studio.example.com`) when it runs behind a proxy |
+| `EP_STUDIO_DEMO_HOME` | `~/.ep-studio-dev` | data folder of the web demo (`studio web` without GitHub login); never the same as `EP_STUDIO_HOME` |
+| `FAKE_TF_DELAY` | `3` in the demo | seconds per step of the demo's fake Terraform: `1` for faster demos |
 | `EP_STUDIO_REAPER_INTERVAL` | `60` | seconds between two TTL checks of `studio web`; `0` disables automatic destroys (see [Auto-destroy](#auto-destroy-ttl)) |
 | `EP_STUDIO_SOURCE` | `https://github.com/rancher/harvester-cloud.git` | **tests only**: a local folder with `modules/` and `projects/`. Do not set it for real labs |
 
@@ -67,18 +74,21 @@ studio init
 
 ```bash
 # back to defaults
-unset EP_STUDIO_HOME EP_STUDIO_TERRAFORM_BIN EP_STUDIO_MASTER_KEY EP_STUDIO_SOURCE
+unset EP_STUDIO_HOME EP_STUDIO_TERRAFORM_BIN EP_STUDIO_MASTER_KEY EP_STUDIO_SOURCE EP_STUDIO_PUBLIC_URL
+unset EP_STUDIO_GITHUB_CLIENT_ID EP_STUDIO_GITHUB_CLIENT_SECRET EP_STUDIO_GITHUB_ORG
 ```
 
-## Web UI (step 2)
-
-```bash
-studio web                     # UI + API on http://127.0.0.1:8080 (localhost only, no login yet)
-```
+## Web UI
 
 ```bash
-scripts/dev-ui.sh              # DEMO mode: fake terraform, no AWS, no costs, data in ~/.ep-studio-dev
+studio web                     # without GitHub settings: DEMO on http://127.0.0.1:8080 (fake terraform, no AWS, no costs, ~/.ep-studio-dev)
 ```
+
+```bash
+scripts/dev-ui.sh              # the same DEMO, with a fake GitHub login (users alice, bob; admin carol)
+```
+
+With the GitHub settings, `studio web` is the real thing: see [Login](#login-github).
 
 Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 [Pico CSS](https://picocss.com)): everything is Python, no Node.js. Three sections:
@@ -86,25 +96,76 @@ Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 | Section | What you do there |
 |---|---|
 | **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
-| **Instances** | list of your labs (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
+| **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
 | **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)); after submit the same page shows the deploy live |
 
 The Harvester password and join token are generated per lab (never the public example values).
 htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
 it anyway to reach AWS and the lab).
 
-The same features are available as a JSON API (interactive docs at <http://127.0.0.1:8080/docs>):
+The same features are available as a JSON API (interactive docs at <http://127.0.0.1:8080/docs>). With
+the login on, the API uses the same session cookie as the pages: without it every endpoint answers
+`401`. API tokens for scripts are not there yet.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
 | `GET /api/options` | regions, node counts, prefix rule, defaults |
-| `GET/POST /api/deployments` | list / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`) |
+| `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`) |
 | `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
 | `GET /api/deployments/{id}/logs[/stream]` | full log / live log (Server-Sent Events) |
-| `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, Harvester password |
+| `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, Harvester password (owner only) |
+
+## Login (GitHub)
+
+`studio web` has two modes: the real one needs the GitHub login, everything else is a demo.
+
+| Mode | How | What it does |
+|---|---|---|
+| **Demo** | `studio web` with no `EP_STUDIO_GITHUB_*` variable set (no login), or `scripts/dev-ui.sh` (fake GitHub login: `alice`, `bob` users, `carol` admin, `mallory` refused) | **nothing real**: always the fake Terraform shipped with the Studio (whatever `EP_STUDIO_TERRAFORM_BIN` says), no AWS call, any text accepted as credentials, its own data folder `~/.ep-studio-dev` (never your real labs). A banner on every page says so. Localhost only |
+| **GitHub** | the 3 variables `EP_STUDIO_GITHUB_CLIENT_ID`, `_CLIENT_SECRET`, `_ORG` set | real labs on AWS; every page and endpoint needs a login with GitHub. Half a configuration is an error, never a silent demo or "open to everybody" |
+
+The CLI is never a demo: `studio deploy` and the other commands always work for real, on
+`~/.ep-studio`.
+
+**Setup and first login, step by step: [docs/github-login.md](docs/github-login.md)** (organisation,
+teams, OAuth App, commands, troubleshooting).
+
+**Who may log in**: the members of two teams of one GitHub organisation, read **at login time**:
+
+| Team (default name) | Role |
+|---|---|
+| `studio-users` (`EP_STUDIO_GITHUB_TEAM`) | their own labs and AWS credentials, nothing else; other users' labs answer "not found" |
+| `studio-admins` (`EP_STUDIO_GITHUB_ADMIN_TEAM`) | their own labs like a user, plus **read-only** view of every lab: status, log, run history and the owner's GitHub account (linked, to contact them) |
+
+Admins **cannot** destroy, extend or retry another user's lab, nor see its Harvester password or
+kubeconfig: a lab runs in its owner's AWS account with the owner's credentials, so only the owner acts
+on it. The only thing acting on every lab is the [TTL](#auto-destroy-ttl), a rule each user accepts
+when creating the lab, with their own credentials. AWS credentials are per user and never shown to
+anybody, admins included. Every run records who started it (*By* column: the owner or `ttl-reaper`).
+
+**Sessions**: after the login the Studio keeps nothing from GitHub (the token is used once, then
+revoked). The session is a random value in an `HttpOnly` cookie, stored only as a hash, valid
+**12 hours**; then you log in again (one click while GitHub remembers you). Removing someone from
+the teams takes effect at their next login; to cut them off at once:
+
+```bash
+studio sessions                      # who is logged in
+studio sessions --revoke <login>     # log one GitHub user out
+studio sessions --all                # log everybody out
+```
+
+**On another address than localhost** (`--host`): only with the login on, and use HTTPS (a reverse
+proxy, later the Kubernetes ingress) with `EP_STUDIO_PUBLIC_URL=https://...`, otherwise cookies travel
+in clear (the Studio prints a warning). Requests that change something (POST, PUT, DELETE) coming
+from a page of another site are refused in every mode.
+
+**The CLI does not log in**: it is the local tool of whoever has the machine (and its `master.key`),
+works as the `local` user and does not see the labs of GitHub users. Exceptions, because they are
+upkeep, not user actions: `studio reap` handles the expired labs of every user, `studio sessions`
+manages web logins.
 
 ## Where harvester-cloud lives
 
@@ -139,10 +200,11 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 |---|---|
 | `studio deploy --tfvars FILE [--name NAME] [--ttl 24h]` | creates a **new** deployment (new id) and runs `init` + `apply` with live logs. Destroyed automatically after `--ttl` (default `24h`) |
 | `studio extend ID [--ttl 24h]` | postpones the automatic destroy by `--ttl` (from now if already expired) |
-| `studio reap [-v]` | destroys **now** the labs whose TTL has expired (`studio web` does it every minute; use this without the web UI, e.g. from cron) |
+| `studio reap [-v]` | destroys **now** the labs whose TTL has expired, of every user (`studio web` does it every minute; use this without the web UI, e.g. from cron) |
 | `studio apply ID` | re-runs `init` + `apply` on an **existing** deployment (after an error, Ctrl-C, `interrupted`) |
 | `studio destroy ID [--yes]` | `destroy` from the saved workdir; without `--yes` asks you to type the id. On success the archive is deleted |
 | `studio recover` | saves workdirs left by a crash and releases stale locks (also runs automatically on every command) |
+| `studio sessions [--revoke LOGIN \| --all]` | web UI logins: list them, log one GitHub user or everybody out (see [Login](#login-github)) |
 
 ### Inspection
 
@@ -209,8 +271,8 @@ Who does the destroy:
 
 | | |
 |---|---|
-| `studio web` running | a background check every minute (`EP_STUDIO_REAPER_INTERVAL`) destroys expired labs. The destroy is a normal run: it shows up live on the lab page and in its run history |
-| CLI only | nothing happens by itself: run `studio reap` (by hand or from cron / launchd). If neither runs, expired labs stay up |
+| `studio web` with GitHub login running | a background check every minute (`EP_STUDIO_REAPER_INTERVAL`) destroys the expired labs of every user, CLI ones (`local`) included. The destroy is a normal run: it shows up live on the lab page and in its run history |
+| CLI only | nothing happens by itself: run `studio reap` (by hand or from cron / launchd). If neither runs, expired labs stay up. The demo (`studio web` without login) only handles its own fake labs |
 
 What can stop it:
 
@@ -261,12 +323,13 @@ studio deploy ──▶ lock ──▶ runs/<id>/ (plaintext, temporary)      �
   deployment, which encrypts workdir, tfvars, logs and outputs. AWS credentials are encrypted with the
   master key. Plaintext only exists under `runs/` while Terraform is running.
 - **One operation at a time** per deployment (lock in the DB).
-- **Per-user scoping** is already in the data model (`user_id` on every deployment).
+- **Per-user scoping**: every deployment and credential belongs to one user (`local` for the CLI,
+  `gh-<GitHub id>` for web users); each user reaches only their own, admins can also view (not change) every lab.
 
 | Path in `~/.ep-studio` | Content |
 |---|---|
 | `master.key` | master key (0600). **Back it up**: without it nothing can be decrypted, nothing can be destroyed |
-| `studio.db` | SQLite: users, encrypted credentials, deployments, runs |
+| `studio.db` | SQLite: users, encrypted credentials, deployments, runs, web login sessions (hashed) |
 | `storage/` | encrypted blobs (will become an S3 bucket) |
 | `runs/`, `live-logs/` | plaintext, only during a run |
 | `cache/` | harvester-cloud clone, shared Terraform provider cache |
@@ -277,7 +340,7 @@ studio deploy ──▶ lock ──▶ runs/<id>/ (plaintext, temporary)      �
 .venv/bin/pytest -q
 ```
 
-Tests use `tests/fake_terraform.py`, which mimics harvester-cloud on disk (writes the `.pem`, the
+Tests use `src/ep_studio/fake_terraform.py` (the same fake Terraform as the web demo), which mimics harvester-cloud on disk (writes the `.pem`, the
 kubeconfig and the state in the cwd, and fails destroy if the `.pem` is missing). They run in a few
 seconds and cost nothing.
 
@@ -289,9 +352,11 @@ seconds and cost nothing.
 - The credentials check needs the `aws` CLI; without it the Studio skips the check.
 - The security group allows SSH only from the public IP of the machine running Terraform
   (`icanhazip.com` in harvester-cloud). Fine locally; it will matter when runs move to Kubernetes.
-- Auto-destroy needs `studio web` running (or `studio reap` scheduled) **and** valid AWS
+- Auto-destroy needs `studio web` with GitHub login running (or `studio reap` scheduled) **and** valid AWS
   credentials at that moment. With temporary SSO keys the second part is the weak spot: a
   long-lived identity for the Studio is a topic for the Kubernetes phase.
-- Single local user, no login: `studio web` listens on 127.0.0.1 only.
+- The API has no tokens for scripts yet: it uses the browser session cookie.
+- Team membership is checked at login: someone removed from the teams keeps their session up to
+  12 hours, unless you run `studio sessions --revoke <login>`.
 
 Code layout: see [docs/repository-structure.md](docs/repository-structure.md).

@@ -3,29 +3,37 @@
 - Every request builds its own Engine (own DB connection) and closes it.
 - apply/destroy run in background threads: requests return immediately (202)
   and the UI follows progress through the log stream (Server-Sent Events).
-- A background reaper destroys the labs whose TTL has expired (every minute).
-- Listens on 127.0.0.1 by default: single local user, no login yet.
+- A background reaper destroys the labs whose TTL has expired (every minute), for every user.
+- Login: with GitHub settings every page and endpoint needs a session (see auth.py). Without them
+  the web UI is only a DEMO (config.demo_settings): fake Terraform, no AWS, its own data folder,
+  localhost only. Real labs come from the web UI with GitHub login, or from the CLI.
+- Unsafe requests (POST/PUT/DELETE) from another site are refused (Origin check), in every mode.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import Response, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from . import crypto, ttl
-from .config import Settings, load_settings
+from .auth import (LOCAL_USER, MANAGE, SECRETS, SESSION_COOKIE, VIEW, AccessDenied, CurrentUser, GitHub,
+                   make_github, resolve_owner, session_user)
+from .config import Settings, demo_settings, load_settings
 from .credentials import parse_credentials_text
-from .engine import Engine, StudioError
+from .engine import REAPER_ACTOR, Engine, StudioError
 from .lab import NODE_COUNTS, PREFIX_RE, REGIONS, LabError, LabSpec
 from .source import SourceError
 
@@ -74,17 +82,19 @@ class Jobs:
             t = self._threads.get(deployment_id)
             return t is not None and t.is_alive()
 
-    def start(self, deployment_id: str, action: str) -> None:
+    def start(self, deployment_id: str, action: str, owner: str, actor: str | None = None) -> None:
+        """Run `action` on a lab of `owner` (with the owner's AWS credentials); `actor` is who asked."""
         with self._lock:
             t = self._threads.get(deployment_id)
             if t is not None and t.is_alive():
                 raise StudioError(f"deployment {deployment_id} is busy (another operation is running)")
-            t = threading.Thread(target=self._run, args=(deployment_id, action), name=f"{action}-{deployment_id}", daemon=True)
+            t = threading.Thread(target=self._run, args=(deployment_id, action, owner, actor),
+                                 name=f"{action}-{deployment_id}", daemon=True)
             self._threads[deployment_id] = t
             t.start()
 
-    def _run(self, deployment_id: str, action: str) -> None:
-        engine = Engine(self.settings)
+    def _run(self, deployment_id: str, action: str, owner: str, actor: str | None) -> None:
+        engine = Engine(self.settings, owner, actor=actor)
         try:
             getattr(engine, action)(deployment_id)
         except Exception:  # status and error are already recorded by the engine
@@ -112,14 +122,13 @@ class Reaper:
         self._thread: threading.Thread | None = None
 
     def run_once(self) -> list[str]:
-        def start(deployment_id: str) -> None:
+        def start(owner: str, deployment_id: str) -> None:
             try:
-                self.jobs.start(deployment_id, "destroy")
+                self.jobs.start(deployment_id, "destroy", owner, REAPER_ACTOR)
             except StudioError as exc:  # busy: picked up next time
                 log.info("reaper: %s", exc)
 
-        with Engine(self.settings) as e:
-            messages = e.reap(start)
+        messages = Engine.reap_all(self.settings, start)
         for message in messages:
             log.warning("reaper: %s", message)
         return messages
@@ -144,23 +153,56 @@ class Reaper:
 
 
 def _deployment_json(row) -> dict:
-    return {
+    data = {
         k: row[k]
         for k in ("id", "name", "status", "prefix", "region", "source_commit", "last_error", "expires_at",
                   "created_at", "updated_at")
     }
+    if "owner_login" in row.keys():  # admin view of all labs
+        data["owner"] = row["owner_login"]
+    return data
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings or load_settings()
+def current_user(request: Request) -> CurrentUser:
+    """Set by the login middleware for every request that reaches a route."""
+    return request.state.user
+
+
+PUBLIC_PATHS = ("/login",)
+PUBLIC_PREFIXES = ("/static/", "/auth/")
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def _same_origin(request: Request, settings: Settings) -> bool:
+    """CSRF guard: a browser always sends Origin on a cross-site POST; it must be this site.
+
+    No Origin at all means the request does not come from a page on another site (curl, scripts).
+    """
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    if settings.public_url:
+        public = urlsplit(settings.public_url)
+        return origin == f"{public.scheme}://{public.netloc}"
+    return urlsplit(origin).netloc == request.headers.get("host")
+
+
+def create_app(settings: Settings | None = None, github: GitHub | None = None) -> FastAPI:
+    settings = settings or web_settings(load_settings())
+    settings.check_auth()
+    if settings.auth_mode != "github" and not settings.demo:
+        raise ValueError("without GitHub login the web UI is a demo only: build its settings with web_settings()")
+    github = github or make_github(settings)
     jobs = Jobs(settings)
     reaper = Reaper(settings, jobs)
 
     @contextmanager
-    def engine() -> Iterator[Engine]:
-        e = Engine(settings)
+    def engine(user_id: str, actor: str | None = None) -> Iterator[Engine]:
+        e = Engine(settings, user_id, actor=actor)
         try:
             yield e
+        except AccessDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
         except StudioError as exc:
             raise HTTPException(_status_for(str(exc)), str(exc)) from exc
         except (LabError, crypto.CryptoError, SourceError) as exc:
@@ -168,11 +210,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             e.close()
 
+    def own(request: Request):
+        """Engine on the current user's own labs and credentials."""
+        return engine(current_user(request).id)
+
+    def lab(request: Request, dep_id: str, need: str = VIEW):
+        """Engine on the owner of `dep_id`, if the current user may `need` it (404 / 403 otherwise)."""
+        user = current_user(request)
+        try:
+            owner = resolve_owner(settings, user, dep_id, need)
+        except AccessDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except StudioError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return engine(owner, actor=user.id)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if not settings.db_path.exists():
             Engine.init_home(settings)
-        with engine() as e:
+        with engine(LOCAL_USER.id) as e:
             for msg in e.recover():
                 log.warning("recover: %s", msg)
         reaper.start()
@@ -182,19 +239,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="SUSE EP Studio", version="0.2.0", lifespan=lifespan)
     app.state.jobs = jobs
     app.state.reaper = reaper
+    app.state.github = github
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        if request.method not in SAFE_METHODS and not _same_origin(request, settings):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+        if settings.auth_mode == "local":
+            request.state.user = LOCAL_USER
+            return await call_next(request)
+        path = request.url.path
+        if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
+            request.state.user = None
+            return await call_next(request)
+        user = await run_in_threadpool(session_user, settings, request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            if path.startswith("/api/"):
+                return JSONResponse({"detail": "login required"}, status_code=401)
+            if request.headers.get("HX-Request"):  # an HTMX action after the session expired
+                return Response("Session expired: log in again.", status_code=401, headers={"HX-Redirect": "/login"})
+            target = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?{urlencode({'next': target})}", status_code=303)
+        request.state.user = user
+        return await call_next(request)
 
     @app.exception_handler(StudioError)
     def studio_error(_request, exc: StudioError):
-        from fastapi.responses import JSONResponse
-
+        if isinstance(exc, AccessDenied):
+            return JSONResponse({"detail": str(exc)}, status_code=403)
         return JSONResponse({"detail": str(exc)}, status_code=_status_for(str(exc)))
 
     # --- credentials ------------------------------------------------------
 
     @app.get("/api/credentials")
-    def get_credentials(check: bool = False):
-        """check=true also asks AWS STS whether the credentials work now (state: valid/rejected/unchecked/missing)."""
-        with engine() as e:
+    def get_credentials(request: Request, check: bool = False):
+        """Your own AWS credentials. check=true also asks AWS STS whether they work now
+        (state: valid/rejected/unchecked/missing)."""
+        with own(request) as e:
             info = e.aws_credentials_info()
             result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
             if check:
@@ -202,7 +283,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return result
 
     @app.put("/api/credentials")
-    def put_credentials(body: CredentialsIn):
+    def put_credentials(request: Request, body: CredentialsIn):
         values = parse_credentials_text(body.text) if body.text else {}
         access_key_id = (body.access_key_id or values.get("access_key_id") or "").strip()
         secret = (body.secret_access_key or values.get("secret_access_key") or "").strip()
@@ -215,7 +296,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if not ok:
                 raise HTTPException(400, f"AWS rejected the credentials: {message}")
             identity = message.removeprefix("verified: ") if message.startswith("verified: ") else None
-        with engine() as e:
+        with own(request) as e:
             e.set_aws_credentials(access_key_id, secret, token)
             info = e.aws_credentials_info()
         return {"provider": "aws", "configured": True, "updated_at": info["updated_at"], "identity": identity}
@@ -237,65 +318,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- deployments ------------------------------------------------------
 
     @app.get("/api/deployments")
-    def list_deployments(all: bool = False):
-        with engine() as e:
+    def list_deployments(request: Request, all: bool = False, scope: str = "mine"):
+        """Your labs. `scope=all` (admins only): every user's labs, with their `owner`."""
+        user = current_user(request)
+        if scope not in ("mine", "all"):
+            raise HTTPException(400, "scope must be 'mine' or 'all'")
+        if scope == "all":
+            if not user.is_admin:
+                raise HTTPException(403, "only admins can list every user's labs")
+            with own(request) as e:
+                return [_deployment_json(r) for r in e.db.list_all_deployments(include_destroyed=all)]
+        with own(request) as e:
             return [_deployment_json(r) for r in e.list(include_destroyed=all)]
 
     @app.post("/api/deployments", status_code=202)
-    def create_deployment(body: LabIn):
+    def create_deployment(request: Request, body: LabIn):
+        user = current_user(request)
         spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count)
-        with engine() as e:
+        with own(request) as e:
             e.require_valid_aws_credentials()  # fail before creating a deployment
             dep_id = e.create_lab(spec, name=(body.name or "").strip() or None, ttl_value=body.ttl)
-        jobs.start(dep_id, "apply")
+        jobs.start(dep_id, "apply", user.id)
         return {"id": dep_id}
 
     @app.get("/api/deployments/{dep_id}")
-    def get_deployment(dep_id: str):
-        with engine() as e:
+    def get_deployment(request: Request, dep_id: str):
+        with lab(request, dep_id) as e:
             dep = _deployment_json(e.get(dep_id))
             outputs = e.outputs(dep_id)
             runs = [dict(r) for r in e.runs(dep_id)]
         dep["outputs"] = {k: (None if v.get("sensitive") else v.get("value")) for k, v in outputs.items()}
-        dep["runs"] = [{k: r[k] for k in ("id", "action", "status", "started_at", "finished_at")} for r in runs]
+        dep["runs"] = [{**{k: r[k] for k in ("id", "action", "status", "started_at", "finished_at")},
+                        "started_by": r["started_by_login"]} for r in runs]
         dep["running"] = jobs.running(dep_id)
         return dep
 
     @app.post("/api/deployments/{dep_id}/apply", status_code=202)
-    def apply_deployment(dep_id: str):
-        with engine() as e:
+    def apply_deployment(request: Request, dep_id: str):
+        user = current_user(request)
+        with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot apply: deployment is {dep['status']}")
             e.require_valid_aws_credentials()
-        jobs.start(dep_id, "apply")
+        jobs.start(dep_id, "apply", e.user_id, user.id)
         return {"id": dep_id}
 
     @app.post("/api/deployments/{dep_id}/destroy", status_code=202)
-    def destroy_deployment(dep_id: str):
-        with engine() as e:
+    def destroy_deployment(request: Request, dep_id: str):
+        user = current_user(request)
+        with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot destroy: deployment is {dep['status']}")
             if dep["archive_key"]:  # never-applied deployments need no AWS call
                 e.require_valid_aws_credentials()
-        jobs.start(dep_id, "destroy")
+        jobs.start(dep_id, "destroy", e.user_id, user.id)
         return {"id": dep_id}
 
     @app.post("/api/deployments/{dep_id}/extend")
-    def extend_deployment(dep_id: str, body: ExtendIn):
-        with engine() as e:
+    def extend_deployment(request: Request, dep_id: str, body: ExtendIn):
+        with lab(request, dep_id, MANAGE) as e:
             expiry = e.extend(dep_id, body.ttl)
         return {"id": dep_id, "expires_at": expiry}
 
     @app.get("/api/deployments/{dep_id}/secrets")
-    def get_secrets(dep_id: str):
-        with engine() as e:
+    def get_secrets(request: Request, dep_id: str):
+        with lab(request, dep_id, SECRETS) as e:
             return e.lab_secrets(dep_id)
 
     @app.get("/api/deployments/{dep_id}/kubeconfig")
-    def get_kubeconfig(dep_id: str):
-        with engine() as e:
+    def get_kubeconfig(request: Request, dep_id: str):
+        with lab(request, dep_id, SECRETS) as e:
             data = e.kubeconfig(dep_id)
             prefix = e.get(dep_id)["prefix"] or dep_id
         return Response(
@@ -305,18 +399,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/api/deployments/{dep_id}/logs")
-    def get_log(dep_id: str, run: int | None = None):
-        with engine() as e:
+    def get_log(request: Request, dep_id: str, run: int | None = None):
+        with lab(request, dep_id) as e:
             return Response(e.log(dep_id, run), media_type="text/plain; charset=utf-8")
 
     @app.get("/api/deployments/{dep_id}/logs/stream")
-    def stream_log(dep_id: str, run: int | None = None, after: int | None = None):
+    def stream_log(request: Request, dep_id: str, run: int | None = None, after: int | None = None):
         """`run`: a specific run. `after`: the first run newer than this id (used right after
         starting an operation, before its run exists). Neither: the latest run."""
-        with engine() as e:
+        with lab(request, dep_id) as e:
             e.get(dep_id)  # 404 early
         return StreamingResponse(
-            _log_events(settings, dep_id, run, after),
+            _log_events(settings, e.user_id, dep_id, run, after),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -326,7 +420,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .ui import register_ui
 
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
-    register_ui(app, settings, jobs)
+    register_ui(app, settings, jobs, github)
     return app
 
 
@@ -353,13 +447,14 @@ def _pick_run(runs: list, run_id: int | None, after: int | None):
     return runs[-1] if runs else None
 
 
-def _log_events(settings: Settings, dep_id: str, run_id: int | None, after: int | None = None) -> Iterator[str]:
+def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
+                after: int | None = None) -> Iterator[str]:
     """Server-Sent Events: one `data:` per log line, then `event: end` with the final status.
 
     While the run is in progress the plaintext live log is tailed; once it is
     finished the rest comes from the encrypted stored log (same bytes).
     """
-    engine = Engine(settings)
+    engine = Engine(settings, owner)
     try:
         offset = 0
         pending = b""
@@ -408,8 +503,51 @@ def _log_events(settings: Settings, dep_id: str, run_id: int | None, after: int 
         engine.close()
 
 
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def web_settings(settings: Settings) -> Settings:
+    """Settings for `studio web`: real with GitHub login, otherwise the demo (see config.demo_settings)."""
+    settings.check_auth()
+    return settings if settings.auth_mode == "github" else demo_settings(settings)
+
+
+def check_listen_address(settings: Settings, host: str) -> str | None:
+    """Refuse to expose the Studio without a login. Returns a warning to print, if any."""
+    if host in LOOPBACK_HOSTS:
+        return None
+    if settings.auth_mode == "local":
+        raise StudioError(
+            f"refusing to listen on {host}: without GitHub login (EP_STUDIO_GITHUB_*) the web UI is a demo "
+            "for this machine only. Use the default 127.0.0.1"
+        )
+    if settings.auth_mode == "fake":
+        raise StudioError(f"refusing to listen on {host}: the demo login (EP_STUDIO_FAKE_GITHUB) is for localhost only")
+    if not (settings.public_url or "").startswith("https://"):
+        return ("warning: listening on a public address without HTTPS: session cookies and GitHub codes travel in "
+                "clear. Put the Studio behind HTTPS and set EP_STUDIO_PUBLIC_URL=https://...")
+    return None
+
+
 def serve(host: str = "127.0.0.1", port: int = 8080) -> None:
     import uvicorn
 
+    try:
+        settings = load_settings()
+        settings.check_auth()
+        warning = check_listen_address(settings, host)
+        settings = web_settings(settings)
+    except ValueError as exc:
+        raise StudioError(str(exc)) from exc
+    if warning:
+        print(warning)
+    if settings.demo:
+        os.environ.setdefault("FAKE_TF_DELAY", "3")  # fake runs take ~1 minute, like a (much shorter) real one
+        login = "no login" if settings.auth_mode == "local" else "fake GitHub login"
+        print(f"DEMO mode: fake Terraform, no AWS, nothing real is created; {login}; data in {settings.home}")
+        print("  real labs: set EP_STUDIO_GITHUB_* (docs/github-login.md) or use the CLI")
+    else:
+        print(f"GitHub login, org {settings.github_org}; data in {settings.home}")
+    print(f"SUSE EP Studio UI on http://{host}:{port}  (Ctrl-C to stop)")
     logging.basicConfig(level=logging.INFO)
-    uvicorn.run(create_app(), host=host, port=port)
+    uvicorn.run(create_app(settings), host=host, port=port)

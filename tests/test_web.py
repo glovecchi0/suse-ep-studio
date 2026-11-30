@@ -1,3 +1,6 @@
+import dataclasses
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -9,9 +12,9 @@ LAB = {"prefix": "lab1", "region": "eu-central-1", "spot_instance": False, "harv
 
 
 @pytest.fixture
-def client(settings, monkeypatch):
+def client(web_settings, monkeypatch):
     monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
-    app = create_app(settings)
+    app = create_app(web_settings)
     with TestClient(app) as c:
         c.app_jobs = app.state.jobs
         yield c
@@ -143,7 +146,7 @@ def test_unknown_deployment(client):
 
 
 def test_expired_credentials_are_refused_before_terraform(fake_sts, monkeypatch):
-    app = create_app(fake_sts)
+    app = create_app(dataclasses.replace(fake_sts, demo=True))  # local UI, but with the STS check on
     with TestClient(app) as client:
         _with_creds(client)
         assert client.get("/api/credentials?check=true").json()["state"] == "valid"
@@ -185,3 +188,39 @@ def test_ttl_create_extend_and_reaper(client):
     assert "TTL expired" in reaper.run_once()[0]
     _wait(client)
     assert client.get(f"/api/deployments/{dep_id}").json()["status"] == "destroyed"
+
+
+# --- without GitHub login the web UI is only a demo -------------------------
+
+
+def test_web_without_login_is_only_a_demo(settings, monkeypatch, tmp_path):
+    from ep_studio.config import FAKE_TERRAFORM
+    from ep_studio.engine import Engine
+    from ep_studio.web import web_settings
+
+    # Never with the real settings: real Terraform and the real data folder.
+    with pytest.raises(ValueError, match="demo only"):
+        create_app(settings)
+
+    demo = web_settings(settings)
+    assert demo.demo and not demo.verify_credentials
+    assert demo.home == tmp_path / "demo-home" and demo.home != settings.home
+    assert demo.terraform_bin == str(demo.home / "fake-terraform") != settings.terraform_bin
+    assert str(FAKE_TERRAFORM) in Path(demo.terraform_bin).read_text()
+
+    # A full lab in the demo: created by the fake terraform, stored in the demo folder only.
+    with TestClient(create_app(demo)) as c:
+        assert "nothing real is created" in c.get("/instances").text
+        _with_creds(c)
+        dep_id = c.post("/api/deployments", json=LAB).json()["id"]
+        c.app.state.jobs.wait_all()
+        assert c.get(f"/api/deployments/{dep_id}").json()["status"] == "active"
+    with Engine(settings) as real:
+        assert real.list(include_destroyed=True) == []
+
+    # The demo never shares the real data folder; with GitHub login nothing is changed.
+    monkeypatch.setenv("EP_STUDIO_DEMO_HOME", str(settings.home))
+    with pytest.raises(ValueError, match="its own data folder"):
+        web_settings(settings)
+    real = dataclasses.replace(settings, github_client_id="id", github_client_secret="secret", github_org="my-org")
+    assert web_settings(real) is real

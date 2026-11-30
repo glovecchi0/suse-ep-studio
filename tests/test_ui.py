@@ -1,5 +1,7 @@
 """Server-rendered UI: pages render, forms work, actions start the right jobs."""
 
+import dataclasses
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -10,9 +12,9 @@ FORM = {"prefix": "lab1", "region": "eu-central-1", "harvester_node_count": "1"}
 
 
 @pytest.fixture
-def client(settings, monkeypatch):
+def client(web_settings, monkeypatch):
     monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
-    app = create_app(settings)
+    app = create_app(web_settings)
     with TestClient(app) as c:
         c.jobs = app.state.jobs
         yield c
@@ -98,7 +100,7 @@ def test_stream_after_waits_for_the_new_run(client):
 
 
 def test_credentials_badge_and_expired_credentials(fake_sts, monkeypatch):
-    app = create_app(fake_sts)
+    app = create_app(dataclasses.replace(fake_sts, demo=True))  # local UI, but with the STS check on
     with TestClient(app) as client:
         client.jobs = app.state.jobs
         # No credentials yet (empty cache): the badge must render, not fail.

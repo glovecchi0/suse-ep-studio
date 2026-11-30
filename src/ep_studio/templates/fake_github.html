@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Fake GitHub · SUSE EP Studio{% endblock %}
+{% block content %}
+<article class="login">
+  <header><strong>Fake GitHub (DEMO mode)</strong></header>
+  <p>This page stands in for github.com's <em>Authorize</em> page. Pick who you are; teams are those of the
+    <code>{{ org }}</code> organisation.</p>
+  <table>
+    <thead><tr><th>Login</th><th>Teams</th><th></th></tr></thead>
+    <tbody>
+    {% for login, name, teams in users %}
+      <tr>
+        <td><strong>{{ login }}</strong><br><small class="muted">{{ name }}</small></td>
+        <td>{% for t in teams %}<code>{{ t }}</code> {% else %}<span class="muted">none</span>{% endfor %}</td>
+        <td><a role="button" class="outline small"
+               href="/auth/callback?{{ {'code': 'fake-code-' ~ login, 'state': state} | urlencode }}">Authorize as {{ login }}</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</article>
+{% endblock %}

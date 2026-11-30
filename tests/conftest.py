@@ -1,13 +1,14 @@
+import dataclasses
 import os
 import sys
 from pathlib import Path
 
 import pytest
 
-from ep_studio.config import load_settings
+from ep_studio.config import FAKE_TERRAFORM, load_settings
 from ep_studio.engine import Engine
 
-FAKE_TF = Path(__file__).parent / "fake_terraform.py"
+FAKE_TF = FAKE_TERRAFORM  # shipped with the Studio: the web demo uses it too
 
 TFVARS = """\
 prefix = "{prefix}"
@@ -40,11 +41,25 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.delenv("EP_STUDIO_MASTER_KEY", raising=False)
     monkeypatch.delenv("FAKE_TF_FAIL_APPLY", raising=False)
     monkeypatch.delenv("FAKE_TF_FAIL_DESTROY", raising=False)
+    # Local mode (no login) unless a test asks for the GitHub login (see test_auth.py).
+    for var in ("CLIENT_ID", "CLIENT_SECRET", "ORG", "TEAM", "ADMIN_TEAM"):
+        monkeypatch.delenv(f"EP_STUDIO_GITHUB_{var}", raising=False)
+    monkeypatch.delenv("EP_STUDIO_FAKE_GITHUB", raising=False)
+    monkeypatch.delenv("EP_STUDIO_PUBLIC_URL", raising=False)
+    # Never the real ~/.ep-studio-dev: tests that need the demo settings get a temporary one.
+    monkeypatch.setenv("EP_STUDIO_DEMO_HOME", str(tmp_path / "demo-home"))
     # No STS calls by default: tests that check credentials use the `fake_sts` fixture.
     monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
     s = load_settings()
     Engine.init_home(s)
     return s
+
+
+@pytest.fixture
+def web_settings(settings):
+    """Settings for web tests without GitHub login: a demo (as `studio web` would run it), but keeping the
+    temporary home and the fake terraform of `settings`, so tests can look at what was stored."""
+    return dataclasses.replace(settings, demo=True)
 
 
 @pytest.fixture

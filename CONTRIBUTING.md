@@ -85,11 +85,13 @@ This ensures compliance with the Developer Certificate of Origin (DCO).
    .venv/bin/pytest -q
    ```
 
-9. (UI changes) Check them in demo mode: fake Terraform, no AWS, no costs
+9. (UI changes) Check them in the demo (`studio web` without GitHub settings is always a demo):
+   fake Terraform, no AWS, no costs, data in `~/.ep-studio-dev`
    ```sh
    scripts/dev-ui.sh
    ```
-   then open <http://127.0.0.1:8080>.
+   then open <http://127.0.0.1:8080> and log in through the fake GitHub (`alice`, `bob`: users;
+   `carol`: admin). For pages that depend on the user, check them as a user and as an admin.
 
 10. (Optional, for lifecycle changes) Validate on a real AWS account with your own credentials:
     deploy a lab, check it, destroy it, and check the AWS console for leftovers

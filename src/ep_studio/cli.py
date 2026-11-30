@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import crypto, ttl
 from .config import load_settings
-from .engine import Engine, StudioError
+from .engine import REAPER_ACTOR, Engine, StudioError
 from .source import SourceError
 
 MASK = "********"
@@ -176,17 +176,21 @@ def cmd_extend(args: argparse.Namespace) -> int:
 
 
 def cmd_reap(args: argparse.Namespace) -> int:
-    """Destroy the labs whose TTL has expired, now (for use without `studio web`, e.g. from cron)."""
+    """Destroy the labs whose TTL has expired, now (for use without `studio web`, e.g. from cron).
+
+    Like the web reaper it serves every user: labs created from the web UI (GitHub users) too.
+    """
     engine = _engine()
     results: dict[str, str] = {}
 
-    def destroy(dep_id: str) -> None:
-        try:
-            results[dep_id] = engine.destroy(dep_id, on_line=_print_line if args.verbose else None)
-        except StudioError as exc:
-            results[dep_id] = f"error: {exc}"
+    def destroy(owner: str, dep_id: str) -> None:
+        with Engine(engine.settings, owner, actor=REAPER_ACTOR) as e:
+            try:
+                results[dep_id] = e.destroy(dep_id, on_line=_print_line if args.verbose else None)
+            except StudioError as exc:
+                results[dep_id] = f"error: {exc}"
 
-    messages = engine.reap(destroy)
+    messages = Engine.reap_all(engine.settings, destroy)
     if not messages:
         print("No expired labs.")
         return 0
@@ -253,11 +257,27 @@ def cmd_recover(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sessions(args: argparse.Namespace) -> int:
+    """Web UI login sessions: list them, or log users out (e.g. right after removing someone from the team)."""
+    engine = _engine()
+    if args.revoke is None and not args.all:
+        rows = engine.db.list_sessions()
+        if not rows:
+            print("No active web sessions.")
+            return 0
+        print(f"{'LOGIN':<24} {'ROLE':<6} {'SIGNED IN':<26} EXPIRES")
+        for r in rows:
+            print(f"{r['login'] or r['user_id']:<24} {'admin' if r['is_admin'] else 'user':<6} {r['created_at']:<26} {r['expires_at']}")
+        return 0
+    count = engine.db.delete_sessions(None if args.all else args.revoke)
+    print(f"{count} session(s) closed.")
+    return 0
+
+
 def cmd_web(args: argparse.Namespace) -> int:
     from .web import serve
 
-    print(f"SUSE EP Studio UI on http://{args.host}:{args.port}  (Ctrl-C to stop)")
-    serve(host=args.host, port=args.port)
+    serve(host=args.host, port=args.port)  # prints the URL after checking the login settings
     return 0
 
 
@@ -324,6 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
     k.set_defaults(func=cmd_kubeconfig)
 
     sub.add_parser("recover", help="save workdirs left by a crash and release stale locks").set_defaults(func=cmd_recover)
+
+    ss = sub.add_parser("sessions", help="list web UI login sessions, or log users out")
+    who = ss.add_mutually_exclusive_group()
+    who.add_argument("--revoke", metavar="LOGIN", help="log out this GitHub user (all their browsers)")
+    who.add_argument("--all", action="store_true", help="log out everybody")
+    ss.set_defaults(func=cmd_sessions)
 
     w = sub.add_parser("web", help="start the web UI and its API")
     w.add_argument("--host", default="127.0.0.1", help="listen address (default: localhost only)")

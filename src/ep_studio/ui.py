@@ -7,10 +7,14 @@ Three sections, as agreed:
 
 Pages call the Engine directly (same process as the JSON API). Long operations
 are started through the shared `Jobs` and followed with the SSE log stream.
+
+Also the login pages (`/login`, `/auth/...`, `/logout`): see auth.py for how the GitHub login works.
+Every page works on the logged-in user's labs; admins can also open and manage other users' labs.
 """
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,6 +26,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import ttl
+from .auth import (MANAGE, SECRETS, SESSION_COOKIE, SESSION_HOURS, STATE_COOKIE, STATE_MINUTES, VIEW,
+                   AccessDenied, AuthError, FakeGitHub, GitHub, end_session, login_with_code, resolve_owner,
+                   safe_next, session_user, start_session)
 from .config import Settings
 from .credentials import parse_credentials_text
 from .engine import Engine, StudioError
@@ -56,50 +63,63 @@ def _ago(iso: str | None) -> str:
     return f"{seconds // 86400} d ago"
 
 
-def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
+def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = None) -> None:
+    from .web import current_user
+
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
     templates.env.filters["ago"] = _ago
     home = str(settings.home).replace(str(Path.home()), "~", 1)
-    demo = not settings.verify_credentials
+    demo = settings.demo
     # Appended to /static URLs: changes when app.js or style.css change, so browsers do not keep an old copy.
     static_dir = Path(__file__).parent / "static"
     asset_version = str(int(max(f.stat().st_mtime for f in static_dir.iterdir())))
     templates.env.globals.update(badge=lambda s: BADGE.get(s, "muted"), RUNNING=RUNNING, studio_home=home, demo_mode=demo,
                                  ttl_remaining=ttl.remaining, ttl_soon=ttl.expires_soon, ttl_expired=ttl.is_expired,
                                  ttl_choices=ttl.UI_CHOICES, ttl_default=ttl.DEFAULT_TTL,
-                                 asset_version=asset_version)
+                                 asset_version=asset_version, auth_mode=settings.auth_mode)
 
     @contextmanager
-    def engine() -> Iterator[Engine]:
-        e = Engine(settings)
+    def _engine(user_id: str, actor: str | None = None) -> Iterator[Engine]:
+        e = Engine(settings, user_id, actor=actor)
         try:
             yield e
         finally:
             e.close()
 
+    def own(request: Request):
+        """Engine on the logged-in user's own labs and credentials."""
+        return _engine(current_user(request).id)
+
+    def lab(request: Request, dep_id: str, need: str = VIEW):
+        """Engine on the owner of `dep_id`. Raises StudioError ("not found") or AccessDenied."""
+        user = current_user(request)
+        return _engine(resolve_owner(settings, user, dep_id, need), actor=user.id)
+
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        ctx.setdefault("user", getattr(request.state, "user", None))
         return templates.TemplateResponse(request, name, ctx)
 
-    # Last credentials check: {"key": updated_at of the credentials, "at": monotonic time, "state", "message"}.
-    creds_cache: dict = {}
+    # Last credentials check, per user: {user_id: {"key": updated_at of the credentials, "at", "state", "message"}}.
+    creds_cache: dict[str, dict] = {}
 
     def creds_check(e: Engine) -> tuple[str, str]:
         """Engine.check_aws_credentials, cached for a few minutes (it is one STS call, ~1 s)."""
         info = e.aws_credentials_info()
         key = info["updated_at"] if info else None
-        cached = creds_cache.get("at") is not None and creds_cache.get("key") == key
-        if cached and time.monotonic() - creds_cache["at"] < CREDS_CHECK_CACHE_SECONDS:
-            return creds_cache["state"], creds_cache["message"]
+        cache = creds_cache.setdefault(e.user_id, {})
+        cached = cache.get("at") is not None and cache.get("key") == key
+        if cached and time.monotonic() - cache["at"] < CREDS_CHECK_CACHE_SECONDS:
+            return cache["state"], cache["message"]
         state, message = e.check_aws_credentials()
-        creds_cache.update(key=key, at=time.monotonic(), state=state, message=message)
+        cache.update(key=key, at=time.monotonic(), state=state, message=message)
         return state, message
 
-    def require_creds(e: Engine) -> None:
+    def require_creds(e: Engine, request: Request) -> None:
         """Fresh check before starting Terraform; on failure the cached badge is refreshed too."""
         try:
             e.require_valid_aws_credentials()
         except StudioError:
-            creds_cache.clear()
+            creds_cache.pop(e.user_id, None)
             raise
 
     def last_run_id(e: Engine, dep_id: str) -> int:
@@ -112,11 +132,84 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     def home():
         return RedirectResponse("/instances")
 
+    # --- login (GitHub) -----------------------------------------------------
+
+    def _secure(request: Request) -> bool:
+        return request.url.scheme == "https" or (settings.public_url or "").startswith("https://")
+
+    def _callback_url(request: Request) -> str:
+        if settings.public_url:
+            return f"{settings.public_url}/auth/callback"
+        return str(request.url_for("auth_callback"))
+
+    def _login_page(request: Request, error: str | None = None, next_url: str = "/instances", status: int = 200):
+        response = render(request, "login.html", user=None, error=error, next_url=next_url,
+                          org=settings.github_org or "demo-org", team=settings.github_team,
+                          admin_team=settings.github_admin_team)
+        response.status_code = status
+        return response
+
+    @app.get("/login", include_in_schema=False)
+    def login_page(request: Request, next: str | None = None):
+        if github is None:  # local mode: nobody logs in
+            return RedirectResponse("/instances")
+        if session_user(settings, request.cookies.get(SESSION_COOKIE)):
+            return RedirectResponse(safe_next(next), status_code=303)
+        return _login_page(request, next_url=safe_next(next))
+
+    @app.get("/auth/login", include_in_schema=False)
+    def auth_login(request: Request, next: str | None = None):
+        """Step 1: off to GitHub, with a random state also kept in a short-lived cookie."""
+        if github is None:
+            return RedirectResponse("/instances")
+        state = secrets.token_urlsafe(24)
+        response = RedirectResponse(github.authorize_url(state, _callback_url(request)), status_code=303)
+        response.set_cookie(STATE_COOKIE, f"{state}|{safe_next(next)}", max_age=STATE_MINUTES * 60,
+                            httponly=True, samesite="lax", secure=_secure(request))
+        return response
+
+    @app.get("/auth/callback", include_in_schema=False, name="auth_callback")
+    def auth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        """Steps 2-4: GitHub sent the browser back; check state, ask GitHub who this is, open a session."""
+        if github is None:
+            return RedirectResponse("/instances")
+        expected, _, next_url = (request.cookies.get(STATE_COOKIE) or "").partition("|")
+        if error:
+            return _login_page(request, f"GitHub login cancelled ({error}).", status=400)
+        if not code or not expected or not secrets.compare_digest(state, expected):
+            return _login_page(request, "The login link expired or was not started here: try again.", status=400)
+        try:
+            user = login_with_code(settings, github, code, _callback_url(request))
+        except AuthError as exc:
+            response = _login_page(request, str(exc), status=403)
+            response.delete_cookie(STATE_COOKIE)
+            return response
+        response = RedirectResponse(safe_next(next_url), status_code=303)
+        response.delete_cookie(STATE_COOKIE)
+        response.set_cookie(SESSION_COOKIE, start_session(settings, user), max_age=SESSION_HOURS * 3600,
+                            httponly=True, samesite="lax", secure=_secure(request))
+        return response
+
+    @app.post("/logout", include_in_schema=False)
+    def logout(request: Request):
+        end_session(settings, request.cookies.get(SESSION_COOKIE))
+        response = RedirectResponse("/login" if github else "/instances", status_code=303)
+        response.delete_cookie(SESSION_COOKIE)
+        return response
+
+    if isinstance(github, FakeGitHub):
+
+        @app.get("/auth/fake-github/authorize", include_in_schema=False)
+        def fake_github_authorize(request: Request, state: str = ""):
+            """DEMO only: stands in for github.com's "Authorize" page; pick who you are."""
+            users = [(login, name, sorted(teams)) for login, (_id, name, teams) in github.users.items()]
+            return render(request, "fake_github.html", user=None, users=users, state=state, org=github.org)
+
     # --- cloud credentials --------------------------------------------------
 
     @app.get("/credentials", include_in_schema=False)
     def credentials_page(request: Request):
-        with engine() as e:
+        with own(request) as e:
             info = e.aws_credentials_info()
         return render(request, "credentials.html", nav="credentials", info=info)
 
@@ -137,13 +230,13 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
                 error = f"AWS rejected the credentials: {message}"
         info = None
         if error is None:
-            with engine() as e:
+            with own(request) as e:
                 try:
                     e.set_aws_credentials(access_key_id, secret, token)
                 except StudioError as exc:
                     error = str(exc)
                 info = e.aws_credentials_info()
-            creds_cache.clear()
+            creds_cache.pop(current_user(request).id, None)
         response = render(request, "_credentials_status.html", info=info, identity=identity, error=error, saved=error is None)
         if error is None:
             response.headers["HX-Trigger"] = "credentials-changed"  # refresh the top bar badge
@@ -152,7 +245,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     @app.get("/credentials/badge", include_in_schema=False)
     def credentials_badge(request: Request, long: bool = False):
         """Credentials validity: a small badge for the top bar, or (long=1) a sentence for the credentials page."""
-        with engine() as e:
+        with own(request) as e:
             state, message = creds_check(e)
         return render(request, "_credentials_badge.html", state=state, message=message, long=long)
 
@@ -160,48 +253,73 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
 
     @app.get("/instances", include_in_schema=False)
     def instances_page(request: Request):
-        return render(request, "instances.html", nav="instances", **_instances_ctx())
+        return render(request, "instances.html", nav="instances", **_instances_ctx(request))
 
     @app.get("/instances/table", include_in_schema=False)
-    def instances_table(request: Request, all: bool = False):
-        return render(request, "_instances_table.html", **_instances_ctx(all))
+    def instances_table(request: Request, all: bool = False, everyone: bool = False):
+        return render(request, "_instances_table.html", **_instances_ctx(request, all, everyone))
 
-    def _instances_ctx(include_destroyed: bool = False) -> dict:
-        with engine() as e:
-            rows = [dict(r) for r in e.list(include_destroyed=include_destroyed)]
-            for r in rows:
+    def _instances_ctx(request: Request, include_destroyed: bool = False, everyone: bool = False) -> dict:
+        """Your labs; with `everyone` (admins only) every user's labs, with an Owner column."""
+        everyone = everyone and current_user(request).is_admin
+        with own(request) as e:
+            if everyone:
+                rows = [dict(r) for r in e.db.list_all_deployments(include_destroyed=include_destroyed)]
+            else:
+                rows = [dict(r) for r in e.list(include_destroyed=include_destroyed)]
+        for r in rows:
+            with _engine(r["user_id"]) as e:  # outputs are read with the owner's engine
                 r["outputs"] = {k: v.get("value") for k, v in e.outputs(r["id"]).items() if not v.get("sensitive")}
-        return {"deployments": rows, "show_all": include_destroyed}
+        return {"deployments": rows, "show_all": include_destroyed, "everyone": everyone}
 
     @app.get("/instances/{dep_id}", include_in_schema=False)
     def instance_page(request: Request, dep_id: str, follow: int | None = None):
         try:
-            ctx = _instance_ctx(dep_id)
+            ctx = _instance_ctx(request, dep_id)
         except StudioError:
             return render(request, "not_found.html", nav="instances", dep_id=dep_id)
         return render(request, "instance.html", nav="instances", follow=follow, **ctx)
 
     @app.get("/instances/{dep_id}/summary", include_in_schema=False)
     def instance_summary(request: Request, dep_id: str):
-        return render(request, "_instance_summary.html", **_instance_ctx(dep_id))
+        try:
+            ctx = _instance_ctx(request, dep_id)
+        except StudioError as exc:
+            return Response(str(exc), status_code=404)
+        return render(request, "_instance_summary.html", **ctx)
 
-    def _instance_ctx(dep_id: str) -> dict:
-        with engine() as e:
+    def _instance_ctx(request: Request, dep_id: str) -> dict:
+        with lab(request, dep_id) as e:
             dep = dict(e.get(dep_id))
             outputs = {k: v.get("value") for k, v in e.outputs(dep_id).items() if not v.get("sensitive")}
             runs = [dict(r) for r in e.runs(dep_id)]
             has_kubeconfig = dep["status"] == "active" and dep["archive_key"] is not None
-        return {"dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig,
+            is_owner = e.user_id == current_user(request).id
+            owner_login = None if is_owner else e.db.user_login(e.user_id)
+        return {"dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig and is_owner,
+                "is_owner": is_owner, "owner_login": owner_login,
                 "busy": dep["status"] in RUNNING or jobs.running(dep_id)}
 
     @app.get("/instances/{dep_id}/secrets", include_in_schema=False)
     def instance_secrets(request: Request, dep_id: str):
-        with engine() as e:
-            secrets = e.lab_secrets(dep_id)
-        return render(request, "_secrets.html", secrets=secrets)
+        try:
+            with lab(request, dep_id, SECRETS) as e:
+                lab_secrets = e.lab_secrets(dep_id)
+        except AccessDenied as exc:
+            return Response(str(exc), status_code=403)
+        except StudioError as exc:
+            return Response(str(exc), status_code=404)
+        return render(request, "_secrets.html", secrets=lab_secrets)
 
     def _start(request: Request, dep_id: str, action: str) -> Response:
-        with engine() as e:
+        try:
+            manage = lab(request, dep_id, MANAGE)
+        except AccessDenied as exc:
+            return Response(str(exc), status_code=403)
+        except StudioError as exc:
+            return Response(str(exc), status_code=404)
+        with manage as e:
+            owner = e.user_id
             dep = e.get(dep_id)
             if action == "destroy" and request.headers.get("HX-Prompt", "").strip() != dep_id:
                 return Response("Confirmation did not match the deployment id: nothing was done.", status_code=422)
@@ -210,11 +328,11 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
             after = last_run_id(e, dep_id)
             if action == "apply" or dep["archive_key"]:  # a never-applied destroy needs no AWS call
                 try:
-                    require_creds(e)
+                    require_creds(e, request)
                 except StudioError as exc:
                     return Response(str(exc), status_code=409)
         try:
-            jobs.start(dep_id, action)
+            jobs.start(dep_id, action, owner, current_user(request).id)
         except StudioError as exc:
             return Response(str(exc), status_code=409)
         # Reload the page following the new run's live log.
@@ -228,11 +346,13 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     def instance_extend(request: Request, dep_id: str, ttl_value: str = Form(ttl.DEFAULT_TTL, alias="ttl")):
         """Postpone the automatic destroy; returns the refreshed lab summary."""
         try:
-            with engine() as e:
+            with lab(request, dep_id, MANAGE) as e:
                 e.extend(dep_id, ttl_value)
+        except AccessDenied as exc:
+            return Response(str(exc), status_code=403)
         except StudioError as exc:
-            return Response(str(exc), status_code=409)
-        response = render(request, "_instance_summary.html", **_instance_ctx(dep_id))
+            return Response(str(exc), status_code=404 if "not found" in str(exc) else 409)
+        response = render(request, "_instance_summary.html", **_instance_ctx(request, dep_id))
         response.headers["HX-Trigger"] = "lab-extended"  # refresh the instances table, if shown
         return response
 
@@ -242,8 +362,8 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
 
     # --- create -------------------------------------------------------------
 
-    def _form_ctx(**kw) -> dict:
-        with engine() as e:
+    def _form_ctx(request: Request, **kw) -> dict:
+        with own(request) as e:
             has_creds = e.aws_credentials_info() is not None
         values = {"name": "", "prefix": "", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
                   "ttl": ttl.DEFAULT_TTL}
@@ -252,7 +372,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
 
     @app.get("/create", include_in_schema=False)
     def create_page(request: Request):
-        return render(request, "create.html", nav="create", **_form_ctx())
+        return render(request, "create.html", nav="create", **_form_ctx(request))
 
     @app.post("/create", include_in_schema=False)
     def create_submit(
@@ -266,14 +386,15 @@ def register_ui(app: FastAPI, settings: Settings, jobs) -> None:
     ):
         values = {"name": name, "prefix": prefix.strip(), "region": region,
                   "spot_instance": spot_instance, "harvester_node_count": harvester_node_count, "ttl": ttl_value}
+        user = current_user(request)
         try:
-            with engine() as e:
-                require_creds(e)  # fail before creating a deployment
+            with own(request) as e:
+                require_creds(e, request)  # fail before creating a deployment
                 dep_id = e.create_lab(
                     LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None,
                     ttl_value=ttl_value,
                 )
-            jobs.start(dep_id, "apply")
+            jobs.start(dep_id, "apply", user.id)
         except (StudioError, LabError) as exc:
-            return render(request, "_create_form.html", **_form_ctx(values=values, error=str(exc)))
+            return render(request, "_create_form.html", **_form_ctx(request, values=values, error=str(exc)))
         return render(request, "_create_progress.html", dep_id=dep_id, values=values)
