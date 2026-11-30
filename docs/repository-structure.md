@@ -39,6 +39,7 @@ suse-ep-studio/
 ├── tests/                pytest suite + a fake terraform
 ├── docs/                 user and contributor documentation
 ├── scripts/              developer helpers (demo mode)
+├── .github/workflows/    CI: tests and DCO sign-off check on every PR
 ├── pyproject.toml        package metadata, dependencies, `studio` entry point
 ├── .gitignore            keeps secrets and local data out of git
 └── README.md             overview + command / API reference
@@ -126,7 +127,7 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | `getting-started.md` | users: first lab on AWS with the CLI, with real outputs and troubleshooting |
 | `storage-lifecycle.md` | users and contributors: what is saved, when, and how the kubeconfig is handled |
 | `repository-structure.md` | contributors: this page |
-| `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one |
+| `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one, the CI |
 
 ## `scripts/`
 

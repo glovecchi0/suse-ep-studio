@@ -1,0 +1,40 @@
+name: Verify Signed-off-by
+
+# Every commit of a pull request must carry a DCO Signed-off-by trailer (see CONTRIBUTING.md).
+# Adapted from rancher/harvester-cloud.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify_signed_off_commits:
+    runs-on: ubuntu-26.04
+    if: github.actor != 'renovate-rancher[bot]' && github.actor != 'github-actions[bot]'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify Signed-off-by trailer
+        run: |
+          set -e
+          BASE_SHA=$(git merge-base origin/${{ github.event.repository.default_branch }} HEAD)
+          HEAD_SHA=HEAD
+          echo "Checking commits from $BASE_SHA to $HEAD_SHA"
+          COMMITS=$(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA")
+          for COMMIT in $COMMITS; do
+            echo "Checking commit $COMMIT"
+            if ! git show -s --format=%B "$COMMIT" | grep -qi "^Signed-off-by:"; then
+              echo "ERROR: commit $COMMIT is missing Signed-off-by trailer."
+              echo "Fix it with: git commit --amend -s (last commit) or git rebase --signoff origin/main"
+              exit 1
+            fi
+          done
+          echo "All commits contain Signed-off-by trailer."

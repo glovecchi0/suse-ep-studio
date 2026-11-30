@@ -1,0 +1,36 @@
+name: Tests
+
+# Runs the pytest suite (fake terraform, no AWS, no secrets) on every push and pull request to main.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's Python is used on purpose (no extra action to pin); the Studio needs >= 3.12.
+      - name: Check Python version
+        run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 12), "Python >= 3.12 required"'
+      - name: Install the Studio and test dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -e '.[dev]'
+      # git is needed by the tests (fake harvester-cloud checkout); it is preinstalled on the runner.
+      - name: Run tests
+        run: .venv/bin/pytest -v

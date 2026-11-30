@@ -31,7 +31,7 @@ Keep PRs small and focused to make review easier.
 For large changes, multiple logical commits are allowed.
 
 A PR that changes the behaviour of the Studio must:
-- keep the test suite green (`.venv/bin/pytest -q`);
+- keep the test suite green (`.venv/bin/pytest -q`, also run by the **Tests** check on the PR);
 - add or update tests for the new behaviour (see [docs/testing.md](docs/testing.md#adding-a-test));
 - update the documentation it affects (`README.md`, `docs/`).
 
@@ -48,7 +48,8 @@ Use:
 git commit -s -m "meaningful commit message"
 ```
 
-Pull Requests are checked for the sign-off: missing Signed-off-by will fail checks.
+Pull Requests are checked for the sign-off: missing Signed-off-by will fail checks
+(see [Continuous integration](docs/testing.md#continuous-integration-github-actions)).
 
 This ensures compliance with the Developer Certificate of Origin (DCO).
 

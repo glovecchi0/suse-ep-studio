@@ -170,8 +170,23 @@ Shared setup (temporary home, fake harvester-cloud checkout, fake terraform, eng
 credentials) comes from the fixtures in `tests/conftest.py`: a new test usually needs only
 `engine`, `settings`, `tfvars` or `client` as arguments.
 
-## Next: running them automatically
+## Continuous integration (GitHub Actions)
 
-The plan is a GitHub Actions workflow that runs `pytest` on every push and pull request, so nothing
-reaches the public repository without passing them. A green check on the PR will then be the signal
-that a change is safe to merge.
+Two workflows in `.github/workflows/` run on every push and pull request to `main`:
+
+| Workflow | What it checks |
+|---|---|
+| `tests.yaml` (**Tests**) | installs the Studio in a fresh virtualenv on a Linux runner and runs `pytest -v`. No AWS, no secrets: it uses the fake Terraform like your local run |
+| `verify-signed-off.yaml` (**Verify Signed-off-by**) | every commit of the PR has a `Signed-off-by:` trailer (DCO, see [CONTRIBUTING.md](../CONTRIBUTING.md)). Adapted from harvester-cloud |
+
+A PR is ready to merge only when both are green. If the sign-off check fails, add the trailer and
+force-push the branch:
+
+```bash
+git commit --amend -s --no-edit            # only the last commit
+git rebase --signoff origin/main           # every commit of the branch
+git push --force-with-lease
+```
+
+Real deploys on AWS are **not** part of the CI: they cost money and need cloud credentials stored in
+GitHub. They stay a manual check before a release (see [Two kinds of tests](#two-kinds-of-tests)).
