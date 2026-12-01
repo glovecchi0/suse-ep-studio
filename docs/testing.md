@@ -241,5 +241,10 @@ git rebase --signoff origin/main           # every commit of the branch
 git push --force-with-lease
 ```
 
+A third workflow, `image.yaml` (**Image**), runs **only when started by hand** (Actions → Image → Run
+workflow, from `main`): it builds the container image ([Dockerfile](../Dockerfile)), checks that
+`studio`, `terraform`, `aws`, `git`, `curl` work inside it and that it refuses to start without GitHub
+login, then publishes it to ghcr.io as `latest` (see [container-image.md](container-image.md)).
+
 Real deploys on AWS are **not** part of the CI: they cost money and need cloud credentials stored in
 GitHub. They stay a manual check before a release (see [Two kinds of tests](#two-kinds-of-tests)).

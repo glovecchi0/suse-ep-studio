@@ -12,7 +12,8 @@ without login is **only a demo**: nothing real is created (see [Login](#login-gi
 outputs of a real run. What is stored, and when, is explained in
 [docs/storage-lifecycle.md](docs/storage-lifecycle.md). **Contributing?** Start from
 [docs/repository-structure.md](docs/repository-structure.md): a map of the code, and
-[docs/testing.md](docs/testing.md): what the automated tests check and why.
+[docs/testing.md](docs/testing.md): what the automated tests check and why. **Container image**
+(base for Kubernetes): [docs/container-image.md](docs/container-image.md).
 
 ## Quick memo
 

@@ -1,0 +1,106 @@
+name: Image
+
+# Builds the container image (Dockerfile) for linux/amd64 and linux/arm64, checks that the tools
+# inside it work and publishes it to the GitHub Container Registry of this repository
+# (ghcr.io/<owner>/<repo>) as `latest`, plus `<version>` when one is given. It uses GitHub's own token:
+# no secret to set. It runs only when started by hand: Actions -> Image -> Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version, e.g. 0.2.0: the image also gets this tag (empty: only latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One publication at a time; a second run waits instead of cutting the first one in half.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # publish to ghcr.io
+    steps:
+      # Only main is published: `latest` must never come from a work-in-progress branch.
+      - name: Check the branch and the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "the image is published only from main, not from $GITHUB_REF" >&2; exit 1
+          fi
+          if [ -n "$VERSION" ] && ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$'; then
+            echo "version must look like 0.2.0 (digits and dots), got: $VERSION" >&2; exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up QEMU (arm64 build on an amd64 runner)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Tags: always latest; <version> too when given (only digits and dots, e.g. 0.2.0).
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+
+      - name: Build for the local check (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: suse-ep-studio:check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The tools the Studio and harvester-cloud call, and the refusal to start the demo on 0.0.0.0.
+      - name: Check the image
+        run: |
+          docker run --rm --entrypoint sh suse-ep-studio:check -ec '
+            studio --help > /dev/null
+            terraform version
+            aws --version
+            git --version
+            curl --version | head -n 1
+            echo x | sha512sum > /dev/null
+            echo x | awk "{print}" > /dev/null
+            test "$(id -u)" = 10001
+          '
+          if docker run --rm suse-ep-studio:check > out.txt 2>&1; then
+            echo "the image started the web UI without GitHub login on 0.0.0.0" >&2; exit 1
+          fi
+          grep -q "refusing to listen on 0.0.0.0" out.txt
+
+      - name: Log in to the GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
