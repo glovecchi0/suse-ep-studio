@@ -1,0 +1,20 @@
+# SUSE EP Studio on Kubernetes: the generic part, the same for every cluster.
+# Install and configure: docs/kubernetes.md. Cluster-specific values (address, TLS issuer) go in a
+# small overlay kept OUTSIDE this repository; secrets are created with kubectl, never stored here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ep-studio
+labels:
+  - pairs:
+      app.kubernetes.io/name: ep-studio
+      app.kubernetes.io/part-of: suse-ep-studio
+    includeSelectors: true
+resources:
+  - namespace.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+images:
+  - name: ghcr.io/glovecchi0/suse-ep-studio
+    newTag: latest

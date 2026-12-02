@@ -39,6 +39,7 @@ suse-ep-studio/
 ├── tests/                pytest suite + a fake terraform
 ├── docs/                 user and contributor documentation
 ├── scripts/              developer helpers (demo mode)
+├── deploy/               Kubernetes manifests (kustomize) + HTTPS certificate script
 ├── .github/workflows/    CI: tests, DCO sign-off check, container image
 ├── Dockerfile            container image (published to ghcr.io by the Image pipeline, run by hand)
 ├── .dockerignore         what the image build may see (allow-list)
@@ -133,10 +134,22 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 |---|---|
 | `getting-started.md` | users: first lab on AWS with the CLI, with real outputs and troubleshooting |
 | `container-image.md` | whoever runs the Studio: what is in the container image, where it is published, how to try it locally |
+| `kubernetes.md` | whoever runs the Studio: install on a cluster from `deploy/`, day-to-day commands, limits |
 | `github-login.md` | whoever runs the Studio: GitHub organisation, teams, OAuth App, first login, troubleshooting |
 | `storage-lifecycle.md` | users and contributors: what is saved, when, and how the kubeconfig is handled |
 | `repository-structure.md` | contributors: this page |
 | `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one, the CI |
+
+## `deploy/`
+
+Kubernetes manifests, generic (no address, no secret): `kubectl kustomize deploy`, with the address
+filled in at install time. How to use them: [kubernetes.md](kubernetes.md).
+
+| File | Role |
+|---|---|
+| `kustomization.yaml` | lists the files below, namespace `ep-studio`, image tag |
+| `namespace.yaml`, `pvc.yaml`, `deployment.yaml`, `service.yaml`, `ingress.yaml` | the Studio: one replica, its data volume, HTTPS access |
+| `tls-self-signed.sh` | creates the self-signed HTTPS certificate Secret for a host |
 
 ## `scripts/`
 

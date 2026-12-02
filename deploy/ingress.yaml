@@ -1,0 +1,22 @@
+# The address is a placeholder: the cluster overlay replaces it (docs/kubernetes.md).
+# No ingressClassName: the cluster's default ingress controller is used.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ep-studio
+spec:
+  tls:
+    - hosts:
+        - studio.example.invalid
+      secretName: ep-studio-tls
+  rules:
+    - host: studio.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ep-studio
+                port:
+                  name: http

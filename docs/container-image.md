@@ -108,6 +108,8 @@ Terraform state (see [storage-lifecycle.md](storage-lifecycle.md)).
 
 ## Good to know for Kubernetes
 
+The full install is in [kubernetes.md](kubernetes.md).
+
 - `/data` needs a persistent volume. During an apply harvester-cloud downloads the Harvester disk
   image (about 500 MB) into the lab's folder, then deletes it: count about 1 GB free per lab being
   created at the same time.

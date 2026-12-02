@@ -1,0 +1,13 @@
+# Everything the Studio keeps: database, master key, encrypted lab archives, caches (/data).
+# Losing it means losing the Terraform state of the running labs: back it up like a database.
+# No storageClassName: the cluster's default StorageClass is used.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ep-studio-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi

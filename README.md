@@ -3,7 +3,7 @@
 Web UI, API and CLI to deploy and destroy
 [harvester-cloud](https://github.com/rancher/harvester-cloud) labs without touching Terraform.
 
-**Current stage: step 3, login with GitHub.** Scope: AWS only, `projects/aws` of harvester-cloud,
+**Current stage: step 4, Kubernetes.** Scope: AWS only, `projects/aws` of harvester-cloud,
 always from the **`main` branch** of the upstream GitHub repo. Real labs come from the web UI with
 GitHub login (one workspace per user, admins) or from the CLI (local, single user). The web UI
 without login is **only a demo**: nothing real is created (see [Login](#login-github)).
@@ -12,8 +12,8 @@ without login is **only a demo**: nothing real is created (see [Login](#login-gi
 outputs of a real run. What is stored, and when, is explained in
 [docs/storage-lifecycle.md](docs/storage-lifecycle.md). **Contributing?** Start from
 [docs/repository-structure.md](docs/repository-structure.md): a map of the code, and
-[docs/testing.md](docs/testing.md): what the automated tests check and why. **Container image**
-(base for Kubernetes): [docs/container-image.md](docs/container-image.md).
+[docs/testing.md](docs/testing.md): what the automated tests check and why. **Container image**: [docs/container-image.md](docs/container-image.md). **On Kubernetes**
+(with GitHub login): [docs/kubernetes.md](docs/kubernetes.md).
 
 ## Quick memo
 

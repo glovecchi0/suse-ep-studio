@@ -1,0 +1,86 @@
+# One Studio. Exactly one: its data (SQLite, files) lives on a ReadWriteOnce volume, and the TTL
+# reaper and the running Terraform jobs must not run twice. Recreate = the old pod stops before the
+# new one starts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ep-studio
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: web
+    spec:
+      automountServiceAccountToken: false # the Studio does not talk to Kubernetes
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # A restart in the middle of an apply leaves that lab "failed": give running Terraform time.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: studio
+          image: ghcr.io/glovecchi0/suse-ep-studio
+          imagePullPolicy: Always # `latest` moves: take the newest at every restart
+          args: ["web", "--host", "0.0.0.0", "--port", "8080"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # A folder of its own on the volume: the volume's root belongs to root, and the Studio
+            # wants to set its home to 0700 (only its own user may read the master key).
+            - name: EP_STUDIO_HOME
+              value: /data/studio
+            # Trust X-Forwarded-Proto/For from the ingress: links and redirects use https.
+            - name: FORWARDED_ALLOW_IPS
+              value: "*"
+          envFrom:
+            # EP_STUDIO_GITHUB_ORG, EP_STUDIO_GITHUB_CLIENT_ID, EP_STUDIO_GITHUB_CLIENT_SECRET and
+            # EP_STUDIO_PUBLIC_URL: created with kubectl (docs/kubernetes.md), never in this repo.
+            - secretRef:
+                name: ep-studio-github
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ep-studio-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
