@@ -40,6 +40,14 @@ spec:
             # wants to set its home to 0700 (only its own user may read the master key).
             - name: EP_STUDIO_HOME
               value: /data/studio
+            # The master key, kept outside the data volume: created by deploy/master-key.sh, which also
+            # keeps a copy in AWS Secrets Manager. Missing Secret = the pod does not start (never a new
+            # key by accident); a wrong key = the Studio refuses to start.
+            - name: EP_STUDIO_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ep-studio-master-key
+                  key: master-key
             # Trust X-Forwarded-Proto/For from the ingress: links and redirects use https.
             - name: FORWARDED_ALLOW_IPS
               value: "*"

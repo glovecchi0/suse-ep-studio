@@ -58,7 +58,7 @@ Nothing needs to be exported for normal use: the defaults are right.
 |---|---|---|
 | `EP_STUDIO_HOME` | `~/.ep-studio` | to keep Studio data somewhere else (e.g. a second, separate environment) |
 | `EP_STUDIO_TERRAFORM_BIN` | `terraform` | if `terraform` is not in your `PATH`, or to use a specific version |
-| `EP_STUDIO_MASTER_KEY` | (unset) | base64 master key instead of `master.key`. Meant for Kubernetes (from a Secret) |
+| `EP_STUDIO_MASTER_KEY` | (unset) | base64 master key instead of `master.key`, which is then not created. Meant for Kubernetes (from a Secret, see [kubernetes.md](docs/kubernetes.md#master-key)). The Studio refuses to start with a key that is not the one its data was encrypted with |
 | `EP_STUDIO_GITHUB_CLIENT_ID`, `EP_STUDIO_GITHUB_CLIENT_SECRET`, `EP_STUDIO_GITHUB_ORG` | (unset) | turn on the GitHub login of the web UI (all three together, see [Login](#login-github)) |
 | `EP_STUDIO_GITHUB_TEAM`, `EP_STUDIO_GITHUB_ADMIN_TEAM` | `studio-users`, `studio-admins` | the teams of that org whose members may log in, as users or as admins |
 | `EP_STUDIO_PUBLIC_URL` | (unset) | the Studio's external URL (e.g. `https://studio.example.com`) when it runs behind a proxy |

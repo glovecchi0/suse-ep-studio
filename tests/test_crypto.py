@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 
 from ep_studio import crypto
@@ -33,3 +35,39 @@ def test_master_key_file_is_private_and_not_overwritten(tmp_path):
     first = crypto.load_master_key(path)
     assert crypto.init_master_key(path) is False
     assert crypto.load_master_key(path) == first
+
+
+def test_master_key_from_the_environment(tmp_path, monkeypatch):
+    path = tmp_path / "master.key"
+    key = base64.b64encode(crypto.generate_key()).decode()
+    monkeypatch.setenv("EP_STUDIO_MASTER_KEY", key)
+    # From a Secret: no file is created next to the data.
+    assert crypto.init_master_key(path) is False and not path.exists()
+    assert crypto.load_master_key(path) == base64.b64decode(key)
+    # Moving an existing key into the Secret: the leftover file may be the same key...
+    path.write_text(key)
+    assert crypto.load_master_key(path) == base64.b64decode(key)
+    # ...but never another one.
+    path.write_text(base64.b64encode(crypto.generate_key()).decode())
+    with pytest.raises(crypto.CryptoError, match="two different master keys"):
+        crypto.load_master_key(path)
+    monkeypatch.setenv("EP_STUDIO_MASTER_KEY", "not base64!")
+    with pytest.raises(crypto.CryptoError, match="EP_STUDIO_MASTER_KEY is not valid base64"):
+        crypto.load_master_key(tmp_path / "none.key")
+
+
+def test_wrong_master_key_stops_the_studio(settings, monkeypatch, capsys):
+    from ep_studio.cli import main
+    from ep_studio.engine import Engine
+
+    right = settings.master_key_file.read_text()
+    settings.master_key_file.unlink()
+    monkeypatch.setenv("EP_STUDIO_MASTER_KEY", right)
+    Engine.init_home(settings)  # the same key, now from the environment: fine
+    assert not settings.master_key_file.exists()
+
+    monkeypatch.setenv("EP_STUDIO_MASTER_KEY", base64.b64encode(crypto.generate_key()).decode())
+    with pytest.raises(crypto.CryptoError, match="not the one the Studio's data was encrypted with"):
+        Engine.init_home(settings)
+    assert main(["init"]) == 2
+    assert "not the one the Studio's data was encrypted with" in capsys.readouterr().err

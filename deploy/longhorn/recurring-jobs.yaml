@@ -1,0 +1,31 @@
+# Longhorn snapshots of the Studio's data volume, on a schedule. They stay on the cluster's own disks:
+# they protect against mistakes and a broken database, not against losing the cluster (off-cluster
+# backups come with Garage). The volume joins the group `ep-studio` through labels on its PVC
+# (deploy/pvc.yaml).
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: ep-studio-hourly
+  namespace: longhorn-system
+spec:
+  task: snapshot
+  cron: "5 * * * *"      # every hour, at minute 5
+  retain: 24             # the last day
+  concurrency: 1
+  groups: ["ep-studio"]
+  labels:
+    app.kubernetes.io/part-of: suse-ep-studio
+---
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: ep-studio-daily
+  namespace: longhorn-system
+spec:
+  task: snapshot
+  cron: "35 2 * * *"     # every day at 02:35 UTC
+  retain: 7              # the last week
+  concurrency: 1
+  groups: ["ep-studio"]
+  labels:
+    app.kubernetes.io/part-of: suse-ep-studio

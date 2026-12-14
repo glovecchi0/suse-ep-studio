@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-87 passed in 11.81s
+89 passed in 11.73s
 ```
 
 Useful variants:
@@ -97,6 +97,8 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_wrong_context_is_rejected` | a blob of deployment A cannot be decrypted as deployment B |
 | `test_tampering_is_detected` | changing one bit of an archive makes decryption fail |
 | `test_master_key_file_is_private_and_not_overwritten` | the master key file is 0600 and `studio init` never replaces an existing key |
+| `test_master_key_from_the_environment` | with `EP_STUDIO_MASTER_KEY` no key file is created; a leftover file with the same key is accepted, a different one refused; bad base64 names its source |
+| `test_wrong_master_key_stops_the_studio` | the same key moved from the file to the environment works; another key stops `init_home` (and `studio init` with a clear error) before anything is changed |
 
 ### `test_ttl.py`: TTL arithmetic
 

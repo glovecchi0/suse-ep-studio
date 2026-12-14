@@ -227,8 +227,8 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if not settings.db_path.exists():
-            Engine.init_home(settings)
+        # Every start: schema migrations and the master key check (a wrong key stops the Studio here).
+        Engine.init_home(settings)
         with engine(LOCAL_USER.id) as e:
             for msg in e.recover():
                 log.warning("recover: %s", msg)
@@ -548,6 +548,8 @@ def serve(host: str = "127.0.0.1", port: int = 8080) -> None:
         print("  real labs: set EP_STUDIO_GITHUB_* (docs/github-login.md) or use the CLI")
     else:
         print(f"GitHub login, org {settings.github_org}; data in {settings.home}")
+    # A missing or wrong master key ends here with one clear line, before the server starts.
+    Engine.init_home(settings)
     print(f"SUSE EP Studio UI on http://{host}:{port}  (Ctrl-C to stop)")
     logging.basicConfig(level=logging.INFO)
     uvicorn.run(create_app(settings), host=host, port=port)

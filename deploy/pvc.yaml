@@ -1,10 +1,15 @@
-# Everything the Studio keeps: database, master key, encrypted lab archives, caches (/data).
-# Losing it means losing the Terraform state of the running labs: back it up like a database.
+# Everything the Studio keeps: database, encrypted lab archives, caches (/data). The master key is not
+# here (Secret ep-studio-master-key). Losing the volume means losing the Terraform state of the running
+# labs: on Longhorn, deploy/longhorn adds scheduled snapshots.
 # No storageClassName: the cluster's default StorageClass is used.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ep-studio-data
+  labels:
+    # Longhorn: the volume joins the `ep-studio` group of deploy/longhorn (ignored elsewhere).
+    recurring-job.longhorn.io/source: enabled
+    recurring-job-group.longhorn.io/ep-studio: enabled
 spec:
   accessModes:
     - ReadWriteOnce

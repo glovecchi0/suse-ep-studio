@@ -39,7 +39,7 @@ suse-ep-studio/
 ├── tests/                pytest suite + a fake terraform
 ├── docs/                 user and contributor documentation
 ├── scripts/              developer helpers (demo mode)
-├── deploy/               Kubernetes manifests (kustomize) + HTTPS certificate script
+├── deploy/               Kubernetes manifests (kustomize), HTTPS certificate and master key scripts
 ├── .github/workflows/    CI: tests, DCO sign-off check, container image
 ├── Dockerfile            container image (published to ghcr.io by the Image pipeline, run by hand)
 ├── .dockerignore         what the image build may see (allow-list)
@@ -58,9 +58,9 @@ archives), `~/.ep-studio-dev/` (web demo data, `EP_STUDIO_DEMO_HOME`), `.venv/` 
 | File | Role | Read it when you want to… |
 |---|---|---|
 | **`engine.py`** | The heart of the Studio. `Engine.create_deployment` / `create_lab` register a deployment; `apply` and `destroy` run Terraform; `recover` repairs what a crash left behind; `outputs`, `log`, `kubeconfig`, `lab_secrets` read results back. The module docstring describes the 5-step lifecycle of every operation. | understand or change how a deployment works |
-| `crypto.py` | AES-256-GCM encryption with envelope keys: the master key wraps a per-deployment data key. `init_master_key` / `load_master_key` handle the key file or `EP_STUDIO_MASTER_KEY`. | touch anything security-related |
+| `crypto.py` | AES-256-GCM encryption with envelope keys: the master key wraps a per-deployment data key. `init_master_key` / `load_master_key` handle the key file or `EP_STUDIO_MASTER_KEY` (then no file is created, and a different leftover file is refused); `make_key_check` / `key_matches` let the Studio refuse a wrong key at start. | touch anything security-related |
 | `storage.py` | Where encrypted blobs go. `LocalStorage` is a folder; an S3 (Garage) implementation with the same 4 methods (`put`, `get`, `delete`, `exists`) will replace it. | add S3 / Garage |
-| `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`, `sessions` (web logins, hashed). Every user query is scoped by `user_id`; the few that are not (admin list, owner lookup, reaper, recover) say so. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
+| `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`, `sessions` (web logins, hashed), `meta` (the master key check). Every user query is scoped by `user_id`; the few that are not (admin list, owner lookup, reaper, recover) say so. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
 | `source.py` | Gets harvester-cloud (`main`) into a workdir: cached git clone + `git archive` of `modules/` and `projects/`. | change what is copied from upstream |
 | `runner.py` | Runs `terraform` as a subprocess with a clean environment (only the user's AWS credentials), streams every line to the log, handles Ctrl-C gracefully. | change how Terraform is invoked |
 | `ttl.py` | Time to live of a lab: parsing `24h` / `3d`, expiry and extend arithmetic, "expires in" text. Pure functions, no I/O | change the TTL rules or the UI choices |
@@ -150,6 +150,8 @@ filled in at install time. How to use them: [kubernetes.md](kubernetes.md).
 | `kustomization.yaml` | lists the files below, namespace `ep-studio`, image tag |
 | `namespace.yaml`, `pvc.yaml`, `deployment.yaml`, `service.yaml`, `ingress.yaml` | the Studio: one replica, its data volume, HTTPS access |
 | `tls-self-signed.sh` | creates the self-signed HTTPS certificate Secret for a host |
+| `master-key.sh` | the master key Secret, with its copy in AWS Secrets Manager: `create`, `restore`, `backup` |
+| `longhorn/` | optional, for Longhorn clusters: hourly and daily snapshots of the data volume (`kubectl apply -k deploy/longhorn`) |
 
 ## `scripts/`
 

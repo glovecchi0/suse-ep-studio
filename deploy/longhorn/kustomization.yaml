@@ -1,0 +1,7 @@
+# Optional, for clusters with Longhorn: scheduled snapshots of the Studio's volume.
+# Apply with: kubectl apply -k deploy/longhorn
+# Kept apart from deploy/: these objects live in Longhorn's namespace, and other clusters lack the CRD.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - recurring-jobs.yaml

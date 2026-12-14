@@ -131,9 +131,27 @@ class Engine:
         db = Database(settings.db_path)
         try:
             db.init_schema()
+            Engine._check_master_key(settings, db)
         finally:
             db.close()
         return created
+
+    @staticmethod
+    def _check_master_key(settings: Settings, db: Database) -> None:
+        """Refuse a master key that is not the one the data was encrypted with.
+
+        The first start writes a check value; databases from before it get one at their next start
+        (their key is trusted then, as it always was).
+        """
+        key = crypto.load_master_key(settings.master_key_file)
+        check = db.get_meta("master_key_check")
+        if check is None:
+            db.set_meta("master_key_check", crypto.make_key_check(key))
+        elif not crypto.key_matches(key, check):
+            raise crypto.CryptoError(
+                "this master key is not the one the Studio's data was encrypted with: restore the right "
+                "key (see docs/kubernetes.md, 'Master key'); nothing was changed"
+            )
 
     @property
     def master_key(self) -> bytes:
