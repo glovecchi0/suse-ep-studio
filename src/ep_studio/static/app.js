@@ -79,6 +79,18 @@
     });
   });
 
+  // Create form: <button data-add-ip="1.2.3.4" data-target="field-id"> appends the address to the field.
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-add-ip]");
+    if (!btn) return;
+    var field = document.getElementById(btn.dataset.target);
+    var ip = btn.dataset.addIp;
+    var current = field.value.split(/[\s,;]+/).filter(Boolean);
+    if (current.indexOf(ip) === -1 && current.indexOf(ip + "/32") === -1) current.push(ip);
+    field.value = current.join(", ");
+    field.focus();
+  });
+
   // Error responses from hx-post buttons (409/422) go into the target as a message.
   document.addEventListener("htmx:beforeSwap", function (e) {
     if (e.detail.xhr.status >= 400 && e.detail.xhr.status < 500) {

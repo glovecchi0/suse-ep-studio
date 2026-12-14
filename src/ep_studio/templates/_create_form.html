@@ -44,6 +44,20 @@
       <small>The lab is destroyed automatically when this time is over, counted from now (the deploy takes ~25 min).
         Need it longer? Pick a longer time here, or extend it later from the lab page.</small>
     </label>
+    <label for="allowed_ips">
+      Allowed IPs <small class="muted">(optional)</small>
+    </label>
+    <div class="ip-row">
+      <input id="allowed_ips" name="allowed_ips" value="{{ values.allowed_ips }}" autocomplete="off"
+             placeholder="e.g. 203.0.113.10, 198.51.100.0/24" aria-describedby="ips-help">
+      {% if client_ip %}<button type="button" class="outline secondary small" data-add-ip="{{ client_ip }}"
+              data-target="allowed_ips">Add my IP ({{ client_ip }})</button>{% endif %}
+    </div>
+    <small id="ips-help">The Harvester URL (HTTPS) is open to everybody. <strong>To use the kubeconfig, SSH or
+      the VM consoles from your computer, enter the public IP you browse from</strong>
+      ({% if client_ip %}<em>Add my IP</em>, or {% endif %}look it up on a site such as
+      <a href="https://www.whatismyip.com" target="_blank" rel="noopener">whatismyip.com</a>). Empty: only this
+      Studio, which runs Terraform and is always allowed. IPv4 addresses or networks, up to {{ max_allowed_ips }}.</small>
     <label>
       Name <small class="muted">(optional)</small>
       <input name="name" value="{{ values.name }}" maxlength="40" placeholder="defaults to the prefix">

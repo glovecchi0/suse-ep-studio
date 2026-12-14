@@ -39,6 +39,11 @@ class Settings:
     # External URL of the Studio (e.g. https://studio.example.com) when it runs behind a proxy;
     # used for the OAuth callback and the same-origin check. Default: the URL of the request.
     public_url: str | None = None
+    # The Studio's own public IP, added to the lab firewall when a lab sets its allowed IPs (Terraform
+    # needs SSH to the lab during the apply). Unset: asked to egress_ip_url before every apply, as
+    # harvester-cloud does. Set it (EP_STUDIO_EGRESS_IP) when that answer is not the address AWS sees.
+    egress_ip: str | None = None
+    egress_ip_url: str = "https://ipv4.icanhazip.com/"
     # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
     fake_github: bool = False
     # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
@@ -108,7 +113,8 @@ def demo_settings(settings: Settings) -> Settings:
     - its own data folder (EP_STUDIO_DEMO_HOME, default ~/.ep-studio-dev), never the real one:
       a fake destroy of a real lab would mark it destroyed while it keeps running (and costing) on AWS;
     - always the fake Terraform shipped with the Studio, whatever EP_STUDIO_TERRAFORM_BIN says;
-    - no AWS credentials check: any text is accepted as credentials.
+    - no AWS credentials check: any text is accepted as credentials;
+    - no lookup of the public IP: a documentation address stands for it.
     """
     home = Path(os.environ.get("EP_STUDIO_DEMO_HOME") or DEFAULT_DEMO_HOME).expanduser()
     if home.resolve() == settings.home.resolve():
@@ -117,7 +123,8 @@ def demo_settings(settings: Settings) -> Settings:
     wrapper = home / "fake-terraform"
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_TERRAFORM}" "$@"\n')
     wrapper.chmod(0o755)
-    return replace(settings, home=home, terraform_bin=str(wrapper), verify_credentials=False, demo=True)
+    return replace(settings, home=home, terraform_bin=str(wrapper), verify_credentials=False, demo=True,
+                   egress_ip=settings.egress_ip or "192.0.2.1")
 
 
 def load_settings() -> Settings:
@@ -134,6 +141,7 @@ def load_settings() -> Settings:
         github_org=os.environ.get("EP_STUDIO_GITHUB_ORG") or None,
         github_team=os.environ.get("EP_STUDIO_GITHUB_TEAM") or "studio-users",
         github_admin_team=os.environ.get("EP_STUDIO_GITHUB_ADMIN_TEAM") or "studio-admins",
+        egress_ip=os.environ.get("EP_STUDIO_EGRESS_IP") or None,
         public_url=(os.environ.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
         fake_github=os.environ.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
     )

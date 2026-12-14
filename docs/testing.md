@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-89 passed in 11.73s
+100 passed in 14.09s
 ```
 
 Useful variants:
@@ -175,6 +175,22 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_stream_after_waits_for_the_new_run` | after clicking Destroy, the live log follows the new destroy run, not the old apply |
 | `test_ttl_in_pages` | TTL choice in the Create form, *Auto-destroy* column and **+24h** in the list, Extend on the lab page, "expired" notices |
 | `test_credentials_badge_and_expired_credentials` | the top-bar badge and the credentials page show none / valid / expired; with expired credentials Create shows the error and Destroy is refused |
+
+### `test_allowed_ips.py`: the lab firewall
+
+| Test | Checks that… |
+|---|---|
+| `test_parse_allowed_ips` | addresses and networks are normalised (`/32`, host bits dropped, duplicates removed); bad text, IPv6 and more than 10 entries are refused |
+| `test_tfvars_has_the_list_only_when_given` | `public_ip_source_addresses` is written only when there are allowed IPs, so harvester-cloud's default is untouched otherwise |
+| `test_apply_adds_the_studio_ip` | the apply writes the final list (Studio's IP first) in `ep-studio.auto.tfvars`, saved with the workdir, and logs it |
+| `test_without_allowed_ips_nothing_changes` | no list, no extra file |
+| `test_studio_ip_already_in_the_list_is_not_repeated` | the Studio's IP is not added twice |
+| `test_cli_tfvars_with_a_bad_list_is_rejected` | a bad list in a CLI tfvars is refused at creation, not minutes into the apply |
+| `test_egress_ip_lookup` | the Studio's IP is read from the lookup URL; a wrong answer gives an error that names `EP_STUDIO_EGRESS_IP` |
+| `test_failed_lookup_fails_the_apply_before_terraform` | if the IP cannot be found, the apply fails with that reason before Terraform starts |
+| `test_create_form_field_and_lab_page` | the Create field, its error keeping what was typed, the list on the lab page |
+| `test_add_my_ip_button_for_a_public_client` | **Add my IP** appears only for a public browser address |
+| `test_api_accepts_allowed_ips` | the API takes `allowed_ips`, refuses IPv6, shows the limit in `/api/options` |
 
 ### `test_auth.py`: login and who sees what
 

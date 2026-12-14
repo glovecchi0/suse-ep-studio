@@ -36,6 +36,10 @@
     {% else %}
       <p class="muted">Available when the lab is active.</p>
     {% endif %}
+    {% if is_owner and dep.status != 'destroyed' %}
+      <p>Allowed IPs <small class="muted">(kubeconfig, SSH, VM consoles)</small><br>
+        {% for ip in allowed_ips %}<code>{{ ip }}</code> {% endfor %}<small class="muted">{% if allowed_ips %}+ {% endif %}this Studio</small></p>
+    {% endif %}
     {% if dep.status != 'destroyed' and is_owner %}
       <div id="secrets">
         <button class="outline secondary small" hx-get="/instances/{{ dep.id }}/secrets" hx-target="#secrets">Show Harvester password</button>

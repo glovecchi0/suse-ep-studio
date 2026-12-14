@@ -14,6 +14,7 @@ Every page works on the logged-in user's labs; admins can also open and manage o
 
 from __future__ import annotations
 
+import ipaddress
 import secrets
 import time
 from collections.abc import Iterator
@@ -32,7 +33,7 @@ from .auth import (MANAGE, SECRETS, SESSION_COOKIE, SESSION_HOURS, STATE_COOKIE,
 from .config import Settings
 from .credentials import parse_credentials_text
 from .engine import Engine, StudioError
-from .lab import NODE_COUNTS, REGIONS, LabError, LabSpec
+from .lab import MAX_ALLOWED_IPS, NODE_COUNTS, REGIONS, LabError, LabSpec, parse_allowed_ips
 
 RUNNING = ("pending", "applying", "destroying")
 # How long the result of the credentials check (shown in the top bar) is reused before asking AWS again.
@@ -296,7 +297,8 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
             has_kubeconfig = dep["status"] == "active" and dep["archive_key"] is not None
             is_owner = e.user_id == current_user(request).id
             owner_login = None if is_owner else e.db.user_login(e.user_id)
-        return {"dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig and is_owner,
+            allowed_ips = e.allowed_ips(dep_id) if is_owner else ()
+        return {"allowed_ips": allowed_ips, "dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig and is_owner,
                 "is_owner": is_owner, "owner_login": owner_login,
                 "busy": dep["status"] in RUNNING or jobs.running(dep_id)}
 
@@ -366,9 +368,20 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
         with own(request) as e:
             has_creds = e.aws_credentials_info() is not None
         values = {"name": "", "prefix": "", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
-                  "ttl": ttl.DEFAULT_TTL}
+                  "ttl": ttl.DEFAULT_TTL, "allowed_ips": ""}
         values.update(kw.pop("values", {}))
-        return {"regions": REGIONS, "node_counts": NODE_COUNTS, "has_creds": has_creds, "values": values, **kw}
+        return {"regions": REGIONS, "node_counts": NODE_COUNTS, "has_creds": has_creds, "values": values,
+                "client_ip": _public_client_ip(request), "max_allowed_ips": MAX_ALLOWED_IPS, **kw}
+
+    def _public_client_ip(request: Request) -> str | None:
+        """The browser's public IPv4 (behind the ingress: from X-Forwarded-For, trusted by uvicorn), for the
+        "add my IP" button. None on localhost or a private network: that address means nothing to AWS."""
+        host = request.client.host if request.client else ""
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return None
+        return str(ip) if ip.version == 4 and ip.is_global else None
 
     @app.get("/create", include_in_schema=False)
     def create_page(request: Request):
@@ -383,17 +396,18 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
         spot_instance: bool = Form(False),
         name: str = Form(""),
         ttl_value: str = Form(ttl.DEFAULT_TTL, alias="ttl"),
+        allowed_ips: str = Form(""),
     ):
         values = {"name": name, "prefix": prefix.strip(), "region": region,
-                  "spot_instance": spot_instance, "harvester_node_count": harvester_node_count, "ttl": ttl_value}
+                  "spot_instance": spot_instance, "harvester_node_count": harvester_node_count, "ttl": ttl_value,
+                  "allowed_ips": allowed_ips}
         user = current_user(request)
         try:
+            spec = LabSpec(values["prefix"], region, spot_instance, harvester_node_count,
+                           allowed_ips=parse_allowed_ips(allowed_ips))
             with own(request) as e:
                 require_creds(e, request)  # fail before creating a deployment
-                dep_id = e.create_lab(
-                    LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None,
-                    ttl_value=ttl_value,
-                )
+                dep_id = e.create_lab(spec, name=name.strip() or None, ttl_value=ttl_value)
             jobs.start(dep_id, "apply", user.id)
         except (StudioError, LabError) as exc:
             return render(request, "_create_form.html", **_form_ctx(request, values=values, error=str(exc)))

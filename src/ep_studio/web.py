@@ -34,7 +34,7 @@ from .auth import (LOCAL_USER, MANAGE, SECRETS, SESSION_COOKIE, VIEW, AccessDeni
 from .config import Settings, demo_settings, load_settings
 from .credentials import parse_credentials_text
 from .engine import REAPER_ACTOR, Engine, StudioError
-from .lab import NODE_COUNTS, PREFIX_RE, REGIONS, LabError, LabSpec
+from .lab import MAX_ALLOWED_IPS, NODE_COUNTS, PREFIX_RE, REGIONS, LabError, LabSpec, parse_allowed_ips
 from .source import SourceError
 
 log = logging.getLogger("ep_studio.web")
@@ -60,6 +60,8 @@ class LabIn(BaseModel):
     spot_instance: bool = False
     harvester_node_count: int = 1
     ttl: str = ttl.DEFAULT_TTL
+    # Extra IPv4 addresses/networks allowed through the lab's firewall, besides the Studio's own.
+    allowed_ips: list[str] = Field(default_factory=list)
 
 
 class ExtendIn(BaseModel):
@@ -313,6 +315,7 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
                          "ttl": ttl.DEFAULT_TTL},
             "ttl_choices": list(ttl.UI_CHOICES),
             "ttl_max_days": ttl.MAX_TTL.days,
+            "max_allowed_ips": MAX_ALLOWED_IPS,
         }
 
     # --- deployments ------------------------------------------------------
@@ -334,8 +337,9 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     @app.post("/api/deployments", status_code=202)
     def create_deployment(request: Request, body: LabIn):
         user = current_user(request)
-        spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count)
         with own(request) as e:
+            spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count,
+                           allowed_ips=parse_allowed_ips(body.allowed_ips))
             e.require_valid_aws_credentials()  # fail before creating a deployment
             dep_id = e.create_lab(spec, name=(body.name or "").strip() or None, ttl_value=body.ttl)
         jobs.start(dep_id, "apply", user.id)

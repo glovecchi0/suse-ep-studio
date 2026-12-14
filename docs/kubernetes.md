@@ -182,11 +182,12 @@ if the data is gone for good, the key's copy in AWS Secrets Manager (`ep-studio/
   stops the runs in progress: those labs end up `failed`, and **Retry** in the UI resumes them. Running
   each apply/destroy as a Kubernetes Job would remove this limit; it needs shared storage, Postgres and
   Kubernetes permissions for the Studio, so it is left for when it is really needed.
-- **SSH to the labs** is allowed only from the public IP the Terraform run comes from: the outgoing IP of
-  the node where the Studio's pod runs (check it with
-  `kubectl exec -n ep-studio deploy/ep-studio -- curl -s https://ipv4.icanhazip.com`). If the pod
-  moves to another node, existing labs keep working; only Terraform's own SSH steps during an apply need
-  that IP.
+- **The labs' firewall.** SSH, kubectl (6443), HTTP and the VM consoles of a lab are open only to the
+  Studio's outgoing IP (the node where its pod runs, check it with
+  `kubectl exec -n ep-studio deploy/ep-studio -- curl -s https://ipv4.icanhazip.com`) and to the
+  **Allowed IPs** chosen in Create: add yours there (**Add my IP**), or the kubeconfig will not work from
+  your machine. See [Lab firewall](../README.md#lab-firewall-allowed-ips). If the pod moves to another
+  node, a retry of the apply uses the new IP.
 - **Back-ups**: the volume is the Studio's whole state; the snapshots of `deploy/longhorn` stay on the
   cluster's disks. Copies outside the cluster come with Garage (S3); the master key already has one.
 

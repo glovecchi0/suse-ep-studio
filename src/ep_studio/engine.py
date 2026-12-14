@@ -17,6 +17,7 @@ Lifecycle of one Terraform operation (apply or destroy):
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import sqlite3
 import subprocess
 import tarfile
 import threading
+import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -35,7 +37,7 @@ from typing import TextIO
 from . import crypto, ttl
 from .config import Settings
 from .db import LOCAL_USER_ID, Database
-from .lab import LabSpec, build_tfvars, generate_secret, read_lab_secrets
+from .lab import LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, read_allowed_ips, read_lab_secrets
 from .runner import LineCallback, build_env, run_terraform, terraform_output_json
 from .source import prepare_source
 from .storage import LocalStorage, Storage
@@ -48,6 +50,10 @@ REAPABLE_STATUSES = ("pending", "active", "failed", "interrupted")
 
 # Recorded as `started_by` on the runs of automatic destroys.
 REAPER_ACTOR = "ttl-reaper"
+
+# The lab's firewall list as the Studio completes it (user's addresses + its own), next to terraform.tfvars.
+# Terraform loads *.auto.tfvars after terraform.tfvars, so this value wins.
+ALLOWED_IPS_FILE = "ep-studio.auto.tfvars"
 
 # Serialises workdir preparation + `terraform init` across threads (web UI jobs).
 _PREPARE_LOCK = threading.Lock()
@@ -376,6 +382,10 @@ class Engine:
         except ttl.TTLError as exc:
             raise StudioError(str(exc)) from exc
         prefix, region = parse_tfvars(tfvars_text)
+        try:
+            read_allowed_ips(tfvars_text)  # a typo in the firewall list fails now, not 5 minutes into the apply
+        except LabError as exc:
+            raise StudioError(str(exc)) from exc
         clash = self.db.find_live_by_prefix(self.user_id, prefix, region)
         if clash is not None:
             raise StudioError(
@@ -483,6 +493,48 @@ class Engine:
             return {}
         return read_lab_secrets(self._tfvars(dep).decode())
 
+    def egress_ip(self) -> str:
+        """The public IPv4 address this Studio reaches the internet from (what AWS sees)."""
+        if self.settings.egress_ip:
+            return self.settings.egress_ip
+        try:
+            with urllib.request.urlopen(self.settings.egress_ip_url, timeout=15) as resp:
+                return str(ipaddress.IPv4Address(resp.read().decode().strip()))
+        except (OSError, ValueError) as exc:
+            raise StudioError(
+                f"could not find the Studio's public IP from {self.settings.egress_ip_url} ({exc}); "
+                "set EP_STUDIO_EGRESS_IP to it"
+            ) from exc
+
+    def _write_allowed_ips(self, project: Path, tfvars: str, log: TextIO) -> None:
+        """When the lab sets its allowed IPs, add the Studio's own: the list replaces the IP harvester-cloud
+        would allow by itself, and Terraform needs SSH to the lab during the apply.
+
+        Written to a file of its own, loaded by Terraform after terraform.tfvars, so the user's tfvars is
+        never rewritten. Without allowed IPs nothing changes: harvester-cloud allows its own IP.
+        """
+        try:
+            user_ips = read_allowed_ips(tfvars)
+        except LabError as exc:
+            raise StudioError(str(exc)) from exc
+        if not user_ips:
+            return
+        studio_ip = f"{self.egress_ip()}/32"
+        cidrs = user_ips if studio_ip in user_ips else (studio_ip, *user_ips)
+        _write_private(project / ALLOWED_IPS_FILE, allowed_ips_tfvars(cidrs).encode())
+        log.write(f"# Lab firewall open to: {', '.join(cidrs)} (this Studio: {studio_ip})\n")
+        log.flush()
+
+    def allowed_ips(self, deployment_id: str) -> tuple[str, ...]:
+        """The extra addresses the lab's firewall lets in (empty: only the Studio's)."""
+        dep = self._get(deployment_id)
+        if not self.storage.exists(f"{self._blob_prefix(dep)}/terraform.tfvars.enc"):
+            return ()
+        try:
+            return read_allowed_ips(self._tfvars(dep).decode())
+        except LabError:
+            return ()
+
     def apply(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
         """terraform init + apply. Works for a new deployment and to retry a failed one. Returns the final status."""
         dep = self._get(deployment_id)
@@ -506,7 +558,9 @@ class Engine:
                 project = self._project_dir(sess.workdir)
                 if not project.is_dir():
                     raise StudioError(f"{self.settings.project_subdir} not found in the source")
-                _write_private(project / "terraform.tfvars", self._tfvars(dep))
+                tfvars = self._tfvars(dep)
+                _write_private(project / "terraform.tfvars", tfvars)
+                self._write_allowed_ips(project, tfvars.decode(), sess.log)
                 rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
             if rc == 0:
                 rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)

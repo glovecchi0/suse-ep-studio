@@ -48,6 +48,8 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.delenv("EP_STUDIO_PUBLIC_URL", raising=False)
     # Never the real ~/.ep-studio-dev: tests that need the demo settings get a temporary one.
     monkeypatch.setenv("EP_STUDIO_DEMO_HOME", str(tmp_path / "demo-home"))
+    # Never ask the internet for the Studio's public IP: tests use a documentation address.
+    monkeypatch.setenv("EP_STUDIO_EGRESS_IP", "198.51.100.7")
     # No STS calls by default: tests that check credentials use the `fake_sts` fixture.
     monkeypatch.setenv("EP_STUDIO_SKIP_CREDS_VERIFY", "1")
     s = load_settings()

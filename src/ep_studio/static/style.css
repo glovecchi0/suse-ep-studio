@@ -71,3 +71,8 @@ article.login { max-width: 40rem; margin: 2rem auto; }
 .whoami { display: inline-flex; align-items: center; gap: 0.5rem; }
 .whoami form { margin: 0; }
 .whoami button { margin: 0; }
+/* Create form: allowed IPs field with its "add my IP" button. */
+.ip-row { display: flex; gap: 0.5rem; align-items: center; }
+.ip-row input { margin-bottom: 0; }
+.ip-row button { width: auto; white-space: nowrap; }
+#ips-help { display: block; margin: 0.25rem 0 var(--pico-spacing); }

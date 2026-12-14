@@ -61,6 +61,7 @@ Nothing needs to be exported for normal use: the defaults are right.
 | `EP_STUDIO_MASTER_KEY` | (unset) | base64 master key instead of `master.key`, which is then not created. Meant for Kubernetes (from a Secret, see [kubernetes.md](docs/kubernetes.md#master-key)). The Studio refuses to start with a key that is not the one its data was encrypted with |
 | `EP_STUDIO_GITHUB_CLIENT_ID`, `EP_STUDIO_GITHUB_CLIENT_SECRET`, `EP_STUDIO_GITHUB_ORG` | (unset) | turn on the GitHub login of the web UI (all three together, see [Login](#login-github)) |
 | `EP_STUDIO_GITHUB_TEAM`, `EP_STUDIO_GITHUB_ADMIN_TEAM` | `studio-users`, `studio-admins` | the teams of that org whose members may log in, as users or as admins |
+| `EP_STUDIO_EGRESS_IP` | (unset: asked to `icanhazip.com`) | the public IP AWS sees for this Studio, if the lookup gives a wrong one (see [Lab firewall](#lab-firewall-allowed-ips)) |
 | `EP_STUDIO_PUBLIC_URL` | (unset) | the Studio's external URL (e.g. `https://studio.example.com`) when it runs behind a proxy |
 | `EP_STUDIO_DEMO_HOME` | `~/.ep-studio-dev` | data folder of the web demo (`studio web` without GitHub login); never the same as `EP_STUDIO_HOME` |
 | `FAKE_TF_DELAY` | `3` in the demo | seconds per step of the demo's fake Terraform: `1` for faster demos |
@@ -98,7 +99,7 @@ Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 |---|---|
 | **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
 | **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
-| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)); after submit the same page shows the deploy live |
+| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)) and the optional **Allowed IPs** (see [Lab firewall](#lab-firewall-allowed-ips)); after submit the same page shows the deploy live |
 
 The Harvester password and join token are generated per lab (never the public example values).
 htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
@@ -112,7 +113,7 @@ the login on, the API uses the same session cookie as the pages: without it ever
 |---|---|
 | `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
 | `GET /api/options` | regions, node counts, prefix rule, defaults |
-| `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`) |
+| `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`), `allowed_ips` (list, optional) |
 | `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
@@ -251,7 +252,8 @@ Keep it outside git (`*.tfvars` is ignored).
 - change `harvester_password` and `harvester_first_node_token` from the example values;
 - `ssh_private_key_path` / `ssh_public_key_path` must stay `null` (the key must live in the workdir);
 - `prefix` + `region` must be unique among your live deployments (AWS names would collide);
-- no AWS credentials in the tfvars: they come from `studio creds set`.
+- no AWS credentials in the tfvars: they come from `studio creds set`;
+- `public_ip_source_addresses` (optional): who else may reach the lab, see [Lab firewall](#lab-firewall-allowed-ips).
 
 ## Auto-destroy (TTL)
 
@@ -283,6 +285,30 @@ What can stop it:
 | another operation running on the lab | skipped, retried at the next check |
 | the automatic destroy itself fails (`destroy_failed`) | **not retried automatically**: a failed destroy needs someone to read its log. The lab page says so; fix and run the destroy by hand |
 | lab created before TTLs existed | no TTL, never destroyed automatically; set one with `studio extend` or *Set TTL* |
+
+## Lab firewall (allowed IPs)
+
+harvester-cloud opens to everybody only the Harvester UI on HTTPS (443). SSH (22), HTTP (80), the
+Kubernetes API (6443, what the kubeconfig uses) and the VM consoles (6080) are open only to a list of
+addresses: by default the public IP of whoever runs Terraform. That is fine on your machine, but a
+Studio on Kubernetes runs Terraform from the cluster: without a list, only the cluster reaches those
+ports, and the lab's kubeconfig times out from your machine.
+
+| Where | How |
+|---|---|
+| web UI | **Allowed IPs** in Create, e.g. `203.0.113.10, 198.51.100.0/24`; **Add my IP** fills in the address your browser comes from (shown only when it is a public one) |
+| API | `"allowed_ips": ["203.0.113.10"]` in `POST /api/deployments` |
+| CLI | `public_ip_source_addresses = ["203.0.113.10/32"]` in the tfvars |
+
+- IPv4 addresses (`/32` is added) or networks, up to 10.
+- The Studio **always adds its own public IP**: harvester-cloud uses the list *instead of* its own
+  address, and Terraform needs SSH to the lab during the apply. The run log shows the final list
+  (`# Lab firewall open to: ...`).
+- Empty list: nothing changes, harvester-cloud allows only the Studio's IP.
+- The lab page shows the list. Changing it on a running lab is not there yet.
+
+The Studio's IP is asked to `icanhazip.com` (as harvester-cloud does) before each apply. If that is not
+the address AWS sees (e.g. a cluster with several exit IPs), set `EP_STUDIO_EGRESS_IP`.
 
 ## Credentials check
 
@@ -351,8 +377,8 @@ seconds and cost nothing.
   checks them before every operation (see [Credentials check](#credentials-check)), but if they expire
   *during* a 25-minute apply, Terraform still fails mid-run: save fresh ones and retry the apply / destroy.
 - The credentials check needs the `aws` CLI; without it the Studio skips the check.
-- The security group allows SSH only from the public IP of the machine running Terraform
-  (`icanhazip.com` in harvester-cloud). Fine locally; it will matter when runs move to Kubernetes.
+- The allowed IPs of a lab are chosen at creation: adding or removing one on a running lab is not
+  there yet (see [Lab firewall](#lab-firewall-allowed-ips)).
 - Auto-destroy needs `studio web` with GitHub login running (or `studio reap` scheduled) **and** valid AWS
   credentials at that moment. With temporary SSO keys the second part is the weak spot: a
   long-lived identity for the Studio is a topic for the Kubernetes phase.

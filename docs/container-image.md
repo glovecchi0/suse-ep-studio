@@ -113,5 +113,6 @@ The full install is in [kubernetes.md](kubernetes.md).
 - `/data` needs a persistent volume. During an apply harvester-cloud downloads the Harvester disk
   image (about 500 MB) into the lab's folder, then deletes it: count about 1 GB free per lab being
   created at the same time.
-- The security group of a lab allows SSH only from the public IP of whoever runs Terraform: on the
-  cluster, that is the cluster's outgoing IP.
+- The firewall of a lab allows SSH and kubectl only from the public IP of whoever runs Terraform (on
+  the cluster, the cluster's outgoing IP) plus the **Allowed IPs** chosen in Create (see
+  [Lab firewall](../README.md#lab-firewall-allowed-ips)).
