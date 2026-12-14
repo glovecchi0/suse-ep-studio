@@ -181,7 +181,7 @@ def test_admin_only_views_other_users_labs(client):
     assert client.get(f"/api/deployments/{dep_id}/logs").status_code == 200
     page = client.get(f"/instances/{dep_id}").text
     assert "Admin view, read only" in page and 'href="https://github.com/alice"' in page
-    for button in ("Destroy", "Extend", "Retry apply", "Show Harvester password", "Download kubeconfig"):
+    for button in ("Destroy", "Extend", "Retry apply", "Show node password", "Download kubeconfig"):
         assert f">{button}<" not in page, button
     # ...and nothing more: no secrets, no action, from the API or from the pages.
     for path in ("/secrets", "/kubeconfig"):

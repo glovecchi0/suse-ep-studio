@@ -30,7 +30,9 @@
   <article>
     <header><strong>Access</strong></header>
     {% if outputs.harvester_url %}
-      <p>Harvester UI<br><a href="{{ outputs.harvester_url }}" target="_blank" rel="noopener">{{ outputs.harvester_url }}</a></p>
+      <p>Harvester UI<br><a href="{{ outputs.harvester_url }}" target="_blank" rel="noopener">{{ outputs.harvester_url }}</a>
+        {% if is_owner and dep.status == 'active' %}<br><small class="muted">At the first login Harvester asks you to
+        choose the admin password: do it as soon as the lab is active, the URL is open to everybody.</small>{% endif %}</p>
       {% if outputs.longhorn_url %}<p>Longhorn<br><a href="{{ outputs.longhorn_url }}" target="_blank" rel="noopener">{{ outputs.longhorn_url }}</a></p>{% endif %}
       {% if outputs.first_instance_public_ip %}<p>Public IP <code>{{ outputs.first_instance_public_ip }}</code></p>{% endif %}
     {% else %}
@@ -42,7 +44,7 @@
     {% endif %}
     {% if dep.status != 'destroyed' and is_owner %}
       <div id="secrets">
-        <button class="outline secondary small" hx-get="/instances/{{ dep.id }}/secrets" hx-target="#secrets">Show Harvester password</button>
+        <button class="outline secondary small" hx-get="/instances/{{ dep.id }}/secrets" hx-target="#secrets">Show node password</button>
       </div>
     {% endif %}
   </article>

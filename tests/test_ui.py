@@ -67,7 +67,7 @@ def test_create_follow_and_destroy(client):
     table = client.get("/instances/table").text
     assert dep_id in table and "open ↗" in table
 
-    assert "Harvester password" in client.get(f"/instances/{dep_id}/secrets").text
+    assert "Node password" in client.get(f"/instances/{dep_id}/secrets").text
 
     # Destroy needs the id typed in the prompt.
     r = client.post(f"/instances/{dep_id}/destroy", headers={"HX-Prompt": "wrong"})
@@ -76,7 +76,7 @@ def test_create_follow_and_destroy(client):
     assert r.status_code == 204 and r.headers["HX-Redirect"].startswith(f"/instances/{dep_id}?follow=")
     client.jobs.wait_all()
     assert ">destroyed<" in client.get(f"/instances/{dep_id}/summary").text
-    assert "Show Harvester password" not in client.get(f"/instances/{dep_id}/summary").text
+    assert "Show node password" not in client.get(f"/instances/{dep_id}/summary").text
 
 
 def test_retry_button_after_failure(client, monkeypatch):

@@ -98,10 +98,12 @@ Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 | Section | What you do there |
 |---|---|
 | **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
-| **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
+| **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated node password (user `rancher`: SSH and VM console; the Harvester UI admin password is chosen at the first login), kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
 | **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)) and the optional **Allowed IPs** (see [Lab firewall](#lab-firewall-allowed-ips)); after submit the same page shows the deploy live |
 
-The Harvester password and join token are generated per lab (never the public example values).
+The nodes' password (`harvester_password`, user `rancher`) and the join token are generated per lab (never the public
+example values). The Harvester UI has its own admin password, chosen at the first login: do it as soon as
+the lab is active, since its URL is open to everybody.
 htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
 it anyway to reach AWS and the lab).
 
@@ -118,7 +120,7 @@ the login on, the API uses the same session cookie as the pages: without it ever
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
 | `GET /api/deployments/{id}/logs[/stream]` | full log / live log (Server-Sent Events) |
-| `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, Harvester password (owner only) |
+| `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, node password (owner only) |
 
 ## Login (GitHub)
 
@@ -142,7 +144,7 @@ teams, OAuth App, commands, troubleshooting).
 | `studio-users` (`EP_STUDIO_GITHUB_TEAM`) | their own labs and AWS credentials, nothing else; other users' labs answer "not found" |
 | `studio-admins` (`EP_STUDIO_GITHUB_ADMIN_TEAM`) | their own labs like a user, plus **read-only** view of every lab: status, log, run history and the owner's GitHub account (linked, to contact them) |
 
-Admins **cannot** destroy, extend or retry another user's lab, nor see its Harvester password or
+Admins **cannot** destroy, extend or retry another user's lab, nor see its node password or
 kubeconfig: a lab runs in its owner's AWS account with the owner's credentials, so only the owner acts
 on it. The only thing acting on every lab is the [TTL](#auto-destroy-ttl), a rule each user accepts
 when creating the lab, with their own credentials. AWS credentials are per user and never shown to
