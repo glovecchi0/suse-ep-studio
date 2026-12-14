@@ -30,12 +30,13 @@ from .auth import (MANAGE, SECRETS, SESSION_COOKIE, SESSION_HOURS, STATE_COOKIE,
                    AccessDenied, AuthError, FakeGitHub, GitHub, end_session, login_with_code, resolve_owner,
                    safe_next, session_user, start_session)
 from .config import Settings
-from .credentials import parse_credentials_text
-from .engine import Engine, StudioError
-from .lab import NODE_COUNTS, REGIONS, LabError, LabSpec
+from .credentials import parse_credentials_text, parse_do_token
+from .engine import PROVIDER_AWS, PROVIDER_DO, Engine, StudioError
+from .lab import (CLUSTER_SIZES, DEFAULT_HARVESTER_VERSION, NODE_COUNTS,
+                  PROVIDER_REGIONS, REGIONS, LabError, LabSpec)
 
 RUNNING = ("pending", "applying", "destroying")
-# How long the result of the credentials check (shown in the top bar) is reused before asking AWS again.
+# How long the result of the credentials check (shown in the top bar) is reused before asking cloud again.
 CREDS_CHECK_CACHE_SECONDS = 300
 BADGE = {
     "active": "ok",
@@ -102,22 +103,56 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
     # Last credentials check, per user: {user_id: {"key": updated_at of the credentials, "at", "state", "message"}}.
     creds_cache: dict[str, dict] = {}
 
-    def creds_check(e: Engine) -> tuple[str, str]:
-        """Engine.check_aws_credentials, cached for a few minutes (it is one STS call, ~1 s)."""
-        info = e.aws_credentials_info()
-        key = info["updated_at"] if info else None
-        cache = creds_cache.setdefault(e.user_id, {})
-        cached = cache.get("at") is not None and cache.get("key") == key
-        if cached and time.monotonic() - cache["at"] < CREDS_CHECK_CACHE_SECONDS:
-            return cache["state"], cache["message"]
-        state, message = e.check_aws_credentials()
-        cache.update(key=key, at=time.monotonic(), state=state, message=message)
-        return state, message
+    def creds_check(e: Engine, provider: str | None = None) -> tuple[str, str]:
+        """Engine.check_credentials, cached for a few minutes."""
+        if provider == "digitalocean":
+            info = e.do_credentials_info()
+            key = f"do:{info['updated_at'] if info else None}"
+            cache = creds_cache.setdefault(e.user_id, {})
+            if cache.get(f"{provider}_at") and cache.get(f"{provider}_key") == key:
+                if time.monotonic() - cache[f"{provider}_at"] < CREDS_CHECK_CACHE_SECONDS:
+                    return cache[f"{provider}_state"], cache[f"{provider}_message"]
+            state, message = e.check_do_credentials()
+            cache.update({f"{provider}_key": key, f"{provider}_at": time.monotonic(),
+                          f"{provider}_state": state, f"{provider}_message": message})
+            return state, message
 
-    def require_creds(e: Engine, request: Request) -> None:
+        if provider == "aws" or provider == PROVIDER_AWS:
+            info = e.aws_credentials_info()
+            key = f"aws:{info['updated_at'] if info else None}"
+            cache = creds_cache.setdefault(e.user_id, {})
+            if cache.get("aws_at") and cache.get("aws_key") == key:
+                if time.monotonic() - cache["aws_at"] < CREDS_CHECK_CACHE_SECONDS:
+                    return cache["aws_state"], cache["aws_message"]
+            state, message = e.check_aws_credentials()
+            cache.update({"aws_key": key, "aws_at": time.monotonic(),
+                          "aws_state": state, "aws_message": message})
+            return state, message
+
+        # Top bar badge (provider is None): check AWS, then DO
+        aws_state, aws_msg = creds_check(e, "aws")
+        do_state, do_msg = creds_check(e, "digitalocean")
+        if aws_state == "rejected":
+            return aws_state, aws_msg
+        if do_state == "rejected":
+            return do_state, do_msg
+        if aws_state == "valid":
+            return aws_state, aws_msg
+        if do_state == "valid":
+            return do_state, do_msg
+        if aws_state == "unchecked" and e.aws_credentials_info() is not None:
+            return aws_state, aws_msg
+        if do_state == "unchecked" and e.do_credentials_info() is not None:
+            return do_state, do_msg
+        return "missing", "no credentials configured"
+
+    def require_creds(e: Engine, request: Request, provider: str = "aws") -> None:
         """Fresh check before starting Terraform; on failure the cached badge is refreshed too."""
         try:
-            e.require_valid_aws_credentials()
+            if provider == "digitalocean":
+                e.require_valid_do_credentials()
+            else:
+                e.require_valid_aws_credentials()
         except StudioError:
             creds_cache.pop(e.user_id, None)
             raise
@@ -211,10 +246,39 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
     def credentials_page(request: Request):
         with own(request) as e:
             info = e.aws_credentials_info()
-        return render(request, "credentials.html", nav="credentials", info=info)
+            do_info = e.do_credentials_info()
+        return render(request, "credentials.html", nav="credentials", info=info, do_info=do_info)
+
+    @app.post("/credentials/digitalocean", include_in_schema=False)
+    def credentials_save_digitalocean(request: Request, text: str = Form("")):
+        token = parse_do_token(text) or text.strip()
+        error = identity = None
+        if not token:
+            error = "No DigitalOcean token found in the pasted text."
+        elif settings.verify_credentials:
+            ok, message = Engine.verify_do_credentials(token)
+            if ok:
+                identity = message.removeprefix("verified: ") if message.startswith("verified: ") else None
+            else:
+                error = f"DigitalOcean rejected the token: {message}"
+        do_info = None
+        if error is None:
+            with own(request) as e:
+                try:
+                    e.set_do_credentials(token)
+                except StudioError as exc:
+                    error = str(exc)
+                do_info = e.do_credentials_info()
+            creds_cache.pop(current_user(request).id, None)
+        response = render(request, "_do_credentials_status.html", do_info=do_info, do_identity=identity, do_error=error, do_saved=error is None)
+        if error is None:
+            response.headers["HX-Trigger"] = "credentials-changed"
+        return response
 
     @app.post("/credentials", include_in_schema=False)
-    def credentials_save(request: Request, text: str = Form("")):
+    def credentials_save(request: Request, text: str = Form(""), provider: str = Form("aws")):
+        if provider == "digitalocean":
+            return credentials_save_digitalocean(request, text)
         values = parse_credentials_text(text)
         access_key_id = values.get("access_key_id", "")
         secret = values.get("secret_access_key", "")
@@ -243,11 +307,11 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
         return response
 
     @app.get("/credentials/badge", include_in_schema=False)
-    def credentials_badge(request: Request, long: bool = False):
+    def credentials_badge(request: Request, long: bool = False, provider: str | None = None):
         """Credentials validity: a small badge for the top bar, or (long=1) a sentence for the credentials page."""
         with own(request) as e:
-            state, message = creds_check(e)
-        return render(request, "_credentials_badge.html", state=state, message=message, long=long)
+            state, message = creds_check(e, provider=provider)
+        return render(request, "_credentials_badge.html", state=state, message=message, long=long, provider=provider or "aws")
 
     # --- instances ----------------------------------------------------------
 
@@ -326,9 +390,9 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
             if dep["status"] in RUNNING or dep["lock_pid"] or dep["status"] == "destroyed":
                 return Response(f"Cannot {action}: deployment is {dep['status']}.", status_code=409)
             after = last_run_id(e, dep_id)
-            if action == "apply" or dep["archive_key"]:  # a never-applied destroy needs no AWS call
+            if action == "apply" or dep["archive_key"]:  # a never-applied destroy needs no cloud call
                 try:
-                    require_creds(e, request)
+                    require_creds(e, request, provider=dep["provider"] or "aws")
                 except StudioError as exc:
                     return Response(str(exc), status_code=409)
         try:
@@ -364,11 +428,39 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
 
     def _form_ctx(request: Request, **kw) -> dict:
         with own(request) as e:
-            has_creds = e.aws_credentials_info() is not None
-        values = {"name": "", "prefix": "", "region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
-                  "ttl": ttl.DEFAULT_TTL}
+            has_aws_creds = e.aws_credentials_info() is not None
+            has_do_creds = e.do_credentials_info() is not None
+        default_prov = "digitalocean" if (has_do_creds and not has_aws_creds) else "aws"
+        values = {
+            "provider": default_prov,
+            "name": "",
+            "prefix": "",
+            "region": "fra1" if default_prov == "digitalocean" else "eu-central-1",
+            "spot_instance": False,
+            "harvester_node_count": 1,
+            "harvester_cluster_size": "small",
+            "data_disk_count": 1,
+            "data_disk_size": 350,
+            "harvester_version": DEFAULT_HARVESTER_VERSION,
+            "harvester_airgapped": False,
+            "harvester_witness_node": False,
+            "ttl": ttl.DEFAULT_TTL,
+        }
         values.update(kw.pop("values", {}))
-        return {"regions": REGIONS, "node_counts": NODE_COUNTS, "has_creds": has_creds, "values": values, **kw}
+        selected_provider = values.get("provider") or default_prov
+        has_creds = has_do_creds if selected_provider == "digitalocean" else has_aws_creds
+        regions = list(PROVIDER_REGIONS.get(selected_provider, REGIONS))
+        return {
+            "regions": regions,
+            "provider_regions": {k: list(v) for k, v in PROVIDER_REGIONS.items()},
+            "node_counts": NODE_COUNTS,
+            "cluster_sizes": CLUSTER_SIZES,
+            "has_creds": has_creds,
+            "has_aws_creds": has_aws_creds,
+            "has_do_creds": has_do_creds,
+            "values": values,
+            **kw,
+        }
 
     @app.get("/create", include_in_schema=False)
     def create_page(request: Request):
@@ -377,21 +469,55 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
     @app.post("/create", include_in_schema=False)
     def create_submit(
         request: Request,
+        provider: str = Form("aws"),
         prefix: str = Form(...),
         region: str = Form(...),
         harvester_node_count: int = Form(1),
         spot_instance: bool = Form(False),
+        harvester_cluster_size: str = Form("small"),
+        data_disk_count: int = Form(1),
+        data_disk_size: int = Form(350),
+        harvester_version: str = Form(DEFAULT_HARVESTER_VERSION),
+        harvester_airgapped: bool = Form(False),
+        harvester_witness_node: bool = Form(False),
         name: str = Form(""),
         ttl_value: str = Form(ttl.DEFAULT_TTL, alias="ttl"),
     ):
-        values = {"name": name, "prefix": prefix.strip(), "region": region,
-                  "spot_instance": spot_instance, "harvester_node_count": harvester_node_count, "ttl": ttl_value}
+        provider = provider.lower()
+        values = {
+            "provider": provider,
+            "name": name,
+            "prefix": prefix.strip(),
+            "region": region,
+            "spot_instance": spot_instance,
+            "harvester_node_count": harvester_node_count,
+            "harvester_cluster_size": harvester_cluster_size,
+            "data_disk_count": data_disk_count,
+            "data_disk_size": data_disk_size,
+            "harvester_version": harvester_version.strip(),
+            "harvester_airgapped": harvester_airgapped,
+            "harvester_witness_node": harvester_witness_node,
+            "ttl": ttl_value,
+        }
         user = current_user(request)
         try:
             with own(request) as e:
-                require_creds(e, request)  # fail before creating a deployment
+                require_creds(e, request, provider=provider)  # fail before creating a deployment
                 dep_id = e.create_lab(
-                    LabSpec(values["prefix"], region, spot_instance, harvester_node_count), name=name.strip() or None,
+                    LabSpec(
+                        prefix=values["prefix"],
+                        region=region,
+                        spot_instance=spot_instance if provider == "aws" else False,
+                        harvester_node_count=harvester_node_count,
+                        provider=provider,
+                        harvester_cluster_size=harvester_cluster_size,
+                        data_disk_count=data_disk_count,
+                        data_disk_size=data_disk_size,
+                        harvester_version=harvester_version.strip(),
+                        harvester_airgapped=harvester_airgapped,
+                        harvester_witness_node=harvester_witness_node,
+                    ),
+                    name=name.strip() or None,
                     ttl_value=ttl_value,
                 )
             jobs.start(dep_id, "apply", user.id)

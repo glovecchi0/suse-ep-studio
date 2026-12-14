@@ -1,6 +1,9 @@
-{% if not has_creds %}
-  <p class="notice bad">No AWS credentials yet: <a href="/credentials">add them first</a>.</p>
-{% endif %}
+<p id="aws-creds-notice" class="notice bad" {% if has_aws_creds or values.provider == 'digitalocean' %}style="display:none;"{% endif %}>
+  No AWS credentials yet: <a href="/credentials">add them first</a>.
+</p>
+<p id="do-creds-notice" class="notice bad" {% if has_do_creds or values.provider != 'digitalocean' %}style="display:none;"{% endif %}>
+  No DigitalOcean credentials yet: <a href="/credentials">add them first</a>.
+</p>
 {% if error %}
   <p class="notice bad" role="alert">{{ error }}</p>
 {% endif %}
@@ -8,49 +11,160 @@
   <article>
     <div class="grid">
       <label>
+        Provider
+        <select name="provider" id="provider-select" onchange="updateProviderFields(this.value)">
+          <option value="aws" {% if values.provider != "digitalocean" %}selected{% endif %}>Amazon Web Services (AWS)</option>
+          <option value="digitalocean" {% if values.provider == "digitalocean" %}selected{% endif %}>DigitalOcean</option>
+        </select>
+        <small>Target cloud provider for this lab.</small>
+      </label>
+      <label>
         Prefix
         <input name="prefix" value="{{ values.prefix }}" required autocomplete="off"
                pattern="[a-z][a-z0-9\-]{1,18}[a-z0-9]" placeholder="e.g. demo-lab"
                aria-describedby="prefix-help">
-        <small id="prefix-help">3–20 chars: lowercase letters, digits, '-'. Used in every AWS resource name and in the Harvester URL.</small>
-      </label>
-      <label>
-        Region
-        <select name="region">
-          {% for r in regions %}<option value="{{ r }}" {% if r == values.region %}selected{% endif %}>{{ r }}</option>{% endfor %}
-        </select>
-        <small>eu-central-1 is the region validated so far.</small>
+        <small id="prefix-help">3–20 chars: lowercase letters, digits, '-'. Used in resource names and in the Harvester URL.</small>
       </label>
     </div>
+
+    <div class="grid">
+      <label>
+        Region
+        <select name="region" id="region-select">
+          {% for r in regions %}<option value="{{ r }}" {% if r == values.region %}selected{% endif %}>{{ r }}</option>{% endfor %}
+        </select>
+        <small id="region-help">{% if values.provider == 'digitalocean' %}fra1 is the DigitalOcean default region.{% else %}eu-central-1 is the AWS region validated so far.{% endif %}</small>
+      </label>
+      <label>
+        Harvester version
+        <input name="harvester_version" id="version-input" value="{{ values.harvester_version }}" required autocomplete="off"
+               placeholder="e.g. v1.9.1" pattern="^v.+$" title="Must start with 'v' (e.g. v1.9.1)">
+        <small>Harvester release tag (default: v1.9.1).</small>
+      </label>
+    </div>
+
     <div class="grid">
       <label>
         Harvester nodes
-        <select name="harvester_node_count">
+        <select name="harvester_node_count" id="node-count-select" onchange="onNodeCountChange(this.value)">
           {% for n in node_counts %}<option value="{{ n }}" {% if n == values.harvester_node_count %}selected{% endif %}>{{ n }}</option>{% endfor %}
         </select>
-        <small>Nested VMs on one cloud instance. 1 node: m8i.4xlarge.</small>
+        <small id="node-count-help">Nested VMs on one cloud instance.</small>
       </label>
-      <fieldset>
-        <legend>Instance type</legend>
+      <label>
+        Cluster size
+        <select name="harvester_cluster_size" id="cluster-size-select">
+          {% for s in cluster_sizes %}<option value="{{ s }}" {% if s == values.harvester_cluster_size %}selected{% endif %}>{{ s }} ({{ '8 vCPUs, 32 GB RAM' if s == 'small' else '16 vCPUs, 64 GB RAM' }})</option>{% endfor %}
+        </select>
+        <small>Resource allocation per node.</small>
+      </label>
+    </div>
+
+    <div class="grid">
+      <label>
+        Data disk count
+        <input type="number" name="data_disk_count" value="{{ values.data_disk_count }}" min="1" max="10" required>
+        <small>Additional data disks attached per node (min 1).</small>
+      </label>
+      <label>
+        Data disk size (GB)
+        <input type="number" name="data_disk_size" value="{{ values.data_disk_size }}" min="10" max="2000" step="10" required>
+        <small>Size of each additional data disk in GB (default 350).</small>
+      </label>
+    </div>
+
+    <div class="grid">
+      <fieldset id="spot-instance-group" {% if values.provider == 'digitalocean' %}style="display:none;"{% endif %}>
+        <legend>Instance pricing (AWS)</legend>
         <label><input type="checkbox" role="switch" name="spot_instance" value="true" {% if values.spot_instance %}checked{% endif %}> Spot instance</label>
-        <small>Cheaper, but AWS can reclaim it at any time. Off = on-demand.</small>
+        <small>Preemptible VM (cheaper, but AWS can reclaim it). Off = on-demand.</small>
+      </fieldset>
+      <fieldset>
+        <legend>Witness node</legend>
+        <label><input type="checkbox" role="switch" name="harvester_witness_node" id="witness-node-switch" value="true"
+                      {% if values.harvester_witness_node %}checked{% endif %} onchange="onWitnessNodeToggle(this.checked)"> Witness node</label>
+        <small id="witness-help">Deploys with 1 witness node + 2 workers. <strong>Forces 3 nodes.</strong></small>
+      </fieldset>
+      <fieldset>
+        <legend>Air-gapped</legend>
+        <label><input type="checkbox" role="switch" name="harvester_airgapped" value="true" {% if values.harvester_airgapped %}checked{% endif %}> Air-gapped</label>
+        <small>Disables outbound internet access on all nodes.</small>
       </fieldset>
     </div>
-    <label>
-      Auto-destroy after
-      <select name="ttl">
-        {% for c in ttl_choices %}<option value="{{ c }}" {% if c == values.ttl %}selected{% endif %}>{{ c }}{% if c == ttl_default %} (default){% endif %}</option>{% endfor %}
-      </select>
-      <small>The lab is destroyed automatically when this time is over, counted from now (the deploy takes ~25 min).
-        Need it longer? Pick a longer time here, or extend it later from the lab page.</small>
-    </label>
-    <label>
-      Name <small class="muted">(optional)</small>
-      <input name="name" value="{{ values.name }}" maxlength="40" placeholder="defaults to the prefix">
-    </label>
+
+    <div class="grid">
+      <label>
+        Auto-destroy after
+        <select name="ttl">
+          {% for c in ttl_choices %}<option value="{{ c }}" {% if c == values.ttl %}selected{% endif %}>{{ c }}{% if c == ttl_default %} (default){% endif %}</option>{% endfor %}
+        </select>
+        <small>The lab is destroyed automatically when this time is over, counted from now.</small>
+      </label>
+      <label>
+        Name <small class="muted">(optional)</small>
+        <input name="name" value="{{ values.name }}" maxlength="40" placeholder="defaults to the prefix">
+        <small>Friendly name for display in instances list.</small>
+      </label>
+    </div>
+
     <footer>
-      <button type="submit" {% if not has_creds %}disabled{% endif %}>Create lab</button>
+      <button type="submit" id="create-submit-btn" {% if not has_creds %}disabled{% endif %}>Create lab</button>
       <small class="muted">The Harvester password is generated for you and shown on the lab page.</small>
     </footer>
   </article>
 </form>
+
+<script>
+  function onWitnessNodeToggle(checked) {
+    var nodeSelect = document.getElementById("node-count-select");
+    var nodeHelp = document.getElementById("node-count-help");
+    if (checked) {
+      nodeSelect.value = "3";
+      nodeHelp.innerHTML = "<strong>Locked to 3 nodes</strong> because witness node is enabled.";
+    } else {
+      nodeHelp.textContent = "Nested VMs on one cloud instance.";
+    }
+  }
+
+  function onNodeCountChange(val) {
+    var witnessSwitch = document.getElementById("witness-node-switch");
+    if (val !== "3" && witnessSwitch && witnessSwitch.checked) {
+      witnessSwitch.checked = false;
+      document.getElementById("node-count-help").textContent = "Nested VMs on one cloud instance.";
+    }
+  }
+
+  function updateProviderFields(provider) {
+    var regSelect = document.getElementById("region-select");
+    var regHelp = document.getElementById("region-help");
+    var spotGroup = document.getElementById("spot-instance-group");
+    var submitBtn = document.getElementById("create-submit-btn");
+    var awsNotice = document.getElementById("aws-creds-notice");
+    var doNotice = document.getElementById("do-creds-notice");
+    var hasAwsCreds = {{ 'true' if has_aws_creds else 'false' }};
+    var hasDoCreds = {{ 'true' if has_do_creds else 'false' }};
+
+    var regionsMap = {{ provider_regions | tojson if provider_regions else '{"aws": ["eu-central-1", "eu-west-1", "us-east-1", "us-east-2", "us-west-2"], "digitalocean": ["fra1", "ams3", "lon1", "nyc1", "nyc2", "nyc3", "sfo2", "sfo3", "sgp1", "tor1", "blr1", "syd1"]}' | safe }};
+    var list = regionsMap[provider] || regionsMap["aws"];
+    regSelect.innerHTML = "";
+    list.forEach(function(r) {
+      var opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = r;
+      regSelect.appendChild(opt);
+    });
+    if (provider === "digitalocean") {
+      if (spotGroup) spotGroup.style.display = "none";
+      if (regHelp) regHelp.textContent = "fra1 is the DigitalOcean default region.";
+      if (awsNotice) awsNotice.style.display = "none";
+      if (doNotice) doNotice.style.display = hasDoCreds ? "none" : "";
+      if (submitBtn) submitBtn.disabled = !hasDoCreds;
+    } else {
+      if (spotGroup) spotGroup.style.display = "";
+      if (regHelp) regHelp.textContent = "eu-central-1 is the AWS region validated so far.";
+      if (doNotice) doNotice.style.display = "none";
+      if (awsNotice) awsNotice.style.display = hasAwsCreds ? "none" : "";
+      if (submitBtn) submitBtn.disabled = !hasAwsCreds;
+    }
+  }
+</script>

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -32,9 +33,10 @@ from . import crypto, ttl
 from .auth import (LOCAL_USER, MANAGE, SECRETS, SESSION_COOKIE, VIEW, AccessDenied, CurrentUser, GitHub,
                    make_github, resolve_owner, session_user)
 from .config import Settings, demo_settings, load_settings
-from .credentials import parse_credentials_text
-from .engine import REAPER_ACTOR, Engine, StudioError
-from .lab import NODE_COUNTS, PREFIX_RE, REGIONS, LabError, LabSpec
+from .credentials import parse_credentials_text, parse_do_token
+from .engine import PROVIDER_AWS, PROVIDER_DO, REAPER_ACTOR, Engine, StudioError
+from .lab import (CLUSTER_SIZES, DEFAULT_HARVESTER_VERSION, NODE_COUNTS, PREFIX_RE,
+                  PROVIDER_REGIONS, REGIONS, LabError, LabSpec)
 from .source import SourceError
 
 log = logging.getLogger("ep_studio.web")
@@ -46,19 +48,28 @@ POLL_SECONDS = 0.5
 
 
 class CredentialsIn(BaseModel):
-    # Either paste the block from the AWS access portal in `text`, or fill the fields.
+    # Either paste the block from the AWS access portal / DO token in `text`, or fill the fields.
+    provider: str = "aws"
     text: str | None = None
     access_key_id: str | None = None
     secret_access_key: str | None = None
     session_token: str | None = None
+    do_token: str | None = None
 
 
 class LabIn(BaseModel):
+    provider: str = "aws"
     name: str | None = Field(default=None, max_length=40)
     prefix: str
     region: str
     spot_instance: bool = False
     harvester_node_count: int = 1
+    harvester_cluster_size: str = "small"
+    data_disk_count: int = 1
+    data_disk_size: int = 350
+    harvester_version: str = DEFAULT_HARVESTER_VERSION
+    harvester_airgapped: bool = False
+    harvester_witness_node: bool = False
     ttl: str = ttl.DEFAULT_TTL
 
 
@@ -155,7 +166,7 @@ class Reaper:
 def _deployment_json(row) -> dict:
     data = {
         k: row[k]
-        for k in ("id", "name", "status", "prefix", "region", "source_commit", "last_error", "expires_at",
+        for k in ("id", "name", "status", "provider", "prefix", "region", "source_commit", "last_error", "expires_at",
                   "created_at", "updated_at")
     }
     if "owner_login" in row.keys():  # admin view of all labs
@@ -190,7 +201,8 @@ def _same_origin(request: Request, settings: Settings) -> bool:
 def create_app(settings: Settings | None = None, github: GitHub | None = None) -> FastAPI:
     settings = settings or web_settings(load_settings())
     settings.check_auth()
-    if settings.auth_mode != "github" and not settings.demo:
+    is_real = getattr(settings, "real_ui", False) or os.environ.get("EP_STUDIO_REAL", "").lower() in ("1", "true", "yes")
+    if settings.auth_mode != "github" and not settings.demo and not is_real:
         raise ValueError("without GitHub login the web UI is a demo only: build its settings with web_settings()")
     github = github or make_github(settings)
     jobs = Jobs(settings)
@@ -272,18 +284,40 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     # --- credentials ------------------------------------------------------
 
     @app.get("/api/credentials")
-    def get_credentials(request: Request, check: bool = False):
-        """Your own AWS credentials. check=true also asks AWS STS whether they work now
+    def get_credentials(request: Request, provider: str = "aws", check: bool = False):
+        """Your own cloud credentials. check=true also asks the cloud whether they work now
         (state: valid/rejected/unchecked/missing)."""
         with own(request) as e:
-            info = e.aws_credentials_info()
-            result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
-            if check:
-                result["state"], result["message"] = e.check_aws_credentials()
+            if provider == "digitalocean":
+                info = e.do_credentials_info()
+                result = {"provider": "digitalocean", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
+                if check:
+                    result["state"], result["message"] = e.check_do_credentials()
+            else:
+                info = e.aws_credentials_info()
+                result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
+                if check:
+                    result["state"], result["message"] = e.check_aws_credentials()
         return result
 
     @app.put("/api/credentials")
     def put_credentials(request: Request, body: CredentialsIn):
+        prov = (body.provider or "aws").lower()
+        if prov == "digitalocean" or body.do_token or (body.text and parse_do_token(body.text) and not parse_credentials_text(body.text)):
+            token = (body.do_token or (parse_do_token(body.text) if body.text else None) or "").strip()
+            if not token:
+                raise HTTPException(400, "DigitalOcean token is required")
+            identity = None
+            if settings.verify_credentials:
+                ok, message = Engine.verify_do_credentials(token)
+                if not ok:
+                    raise HTTPException(400, f"DigitalOcean rejected the token: {message}")
+                identity = message.removeprefix("verified: ") if message.startswith("verified: ") else None
+            with own(request) as e:
+                e.set_do_credentials(token)
+                info = e.do_credentials_info()
+            return {"provider": "digitalocean", "configured": True, "updated_at": info["updated_at"], "identity": identity}
+
         values = parse_credentials_text(body.text) if body.text else {}
         access_key_id = (body.access_key_id or values.get("access_key_id") or "").strip()
         secret = (body.secret_access_key or values.get("secret_access_key") or "").strip()
@@ -304,13 +338,28 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     # --- lab options ------------------------------------------------------
 
     @app.get("/api/options")
-    def options():
+    def options(provider: str = "aws"):
         return {
-            "regions": list(REGIONS),
+            "providers": ["aws", "digitalocean"],
+            "regions": list(PROVIDER_REGIONS.get(provider, REGIONS)),
+            "provider_regions": {k: list(v) for k, v in PROVIDER_REGIONS.items()},
             "node_counts": list(NODE_COUNTS),
+            "cluster_sizes": list(CLUSTER_SIZES),
+            "default_harvester_version": DEFAULT_HARVESTER_VERSION,
             "prefix_pattern": PREFIX_RE.pattern,
-            "defaults": {"region": "eu-central-1", "spot_instance": False, "harvester_node_count": 1,
-                         "ttl": ttl.DEFAULT_TTL},
+            "defaults": {
+                "provider": "aws",
+                "region": "eu-central-1" if provider == "aws" else "fra1",
+                "spot_instance": False,
+                "harvester_node_count": 1,
+                "harvester_cluster_size": "small",
+                "data_disk_count": 1,
+                "data_disk_size": 350,
+                "harvester_version": DEFAULT_HARVESTER_VERSION,
+                "harvester_airgapped": False,
+                "harvester_witness_node": False,
+                "ttl": ttl.DEFAULT_TTL,
+            },
             "ttl_choices": list(ttl.UI_CHOICES),
             "ttl_max_days": ttl.MAX_TTL.days,
         }
@@ -334,9 +383,29 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     @app.post("/api/deployments", status_code=202)
     def create_deployment(request: Request, body: LabIn):
         user = current_user(request)
-        spec = LabSpec(body.prefix.strip(), body.region, body.spot_instance, body.harvester_node_count)
+        provider = (body.provider or "aws").lower()
+        spec = LabSpec(
+            prefix=body.prefix.strip(),
+            region=body.region,
+            spot_instance=body.spot_instance if provider == "aws" else False,
+            harvester_node_count=body.harvester_node_count,
+            provider=provider,
+            harvester_cluster_size=body.harvester_cluster_size,
+            data_disk_count=body.data_disk_count,
+            data_disk_size=body.data_disk_size,
+            harvester_version=body.harvester_version,
+            harvester_airgapped=body.harvester_airgapped,
+            harvester_witness_node=body.harvester_witness_node,
+        )
+        try:
+            spec.validate()
+        except LabError as exc:
+            raise HTTPException(400, str(exc)) from exc
         with own(request) as e:
-            e.require_valid_aws_credentials()  # fail before creating a deployment
+            if provider == "digitalocean":
+                e.require_valid_do_credentials()
+            else:
+                e.require_valid_aws_credentials()  # fail before creating a deployment
             dep_id = e.create_lab(spec, name=(body.name or "").strip() or None, ttl_value=body.ttl)
         jobs.start(dep_id, "apply", user.id)
         return {"id": dep_id}
@@ -360,7 +429,11 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot apply: deployment is {dep['status']}")
-            e.require_valid_aws_credentials()
+            provider = dep["provider"] or "aws"
+            if provider == "digitalocean":
+                e.require_valid_do_credentials()
+            else:
+                e.require_valid_aws_credentials()
         jobs.start(dep_id, "apply", e.user_id, user.id)
         return {"id": dep_id}
 
@@ -371,8 +444,12 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
             dep = e.get(dep_id)
             if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
                 raise HTTPException(409, f"cannot destroy: deployment is {dep['status']}")
-            if dep["archive_key"]:  # never-applied deployments need no AWS call
-                e.require_valid_aws_credentials()
+            if dep["archive_key"]:  # never-applied deployments need no cloud call
+                provider = dep["provider"] or "aws"
+                if provider == "digitalocean":
+                    e.require_valid_do_credentials()
+                else:
+                    e.require_valid_aws_credentials()
         jobs.start(dep_id, "destroy", e.user_id, user.id)
         return {"id": dep_id}
 
@@ -506,9 +583,11 @@ def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
-def web_settings(settings: Settings) -> Settings:
-    """Settings for `studio web`: real with GitHub login, otherwise the demo (see config.demo_settings)."""
+def web_settings(settings: Settings, real: bool = False) -> Settings:
+    """Settings for `studio web`: real with GitHub login or when real=True, otherwise the demo (see config.demo_settings)."""
     settings.check_auth()
+    if real or getattr(settings, "real_ui", False) or os.environ.get("EP_STUDIO_REAL", "").lower() in ("1", "true", "yes"):
+        return dataclasses.replace(settings, demo=False, real_ui=True)
     return settings if settings.auth_mode == "github" else demo_settings(settings)
 
 
@@ -529,14 +608,16 @@ def check_listen_address(settings: Settings, host: str) -> str | None:
     return None
 
 
-def serve(host: str = "127.0.0.1", port: int = 8080) -> None:
+def serve(host: str = "127.0.0.1", port: int = 8080, real: bool = False) -> None:
     import uvicorn
 
     try:
         settings = load_settings()
+        if real:
+            settings = dataclasses.replace(settings, real_ui=True)
         settings.check_auth()
         warning = check_listen_address(settings, host)
-        settings = web_settings(settings)
+        settings = web_settings(settings, real=real)
     except ValueError as exc:
         raise StudioError(str(exc)) from exc
     if warning:
@@ -544,10 +625,11 @@ def serve(host: str = "127.0.0.1", port: int = 8080) -> None:
     if settings.demo:
         os.environ.setdefault("FAKE_TF_DELAY", "3")  # fake runs take ~1 minute, like a (much shorter) real one
         login = "no login" if settings.auth_mode == "local" else "fake GitHub login"
-        print(f"DEMO mode: fake Terraform, no AWS, nothing real is created; {login}; data in {settings.home}")
-        print("  real labs: set EP_STUDIO_GITHUB_* (docs/github-login.md) or use the CLI")
+        print(f"DEMO mode: fake Terraform, no cloud calls, nothing real is created; {login}; data in {settings.home}")
+        print("  real labs: run 'studio web --real', set EP_STUDIO_GITHUB_* (docs/github-login.md) or use the CLI")
     else:
-        print(f"GitHub login, org {settings.github_org}; data in {settings.home}")
+        login_info = f"GitHub login, org {settings.github_org}" if settings.auth_mode == "github" else "LOCAL mode (single user, real cloud resources)"
+        print(f"REAL mode: {login_info}; real Terraform; data in {settings.home}")
     print(f"SUSE EP Studio UI on http://{host}:{port}  (Ctrl-C to stop)")
     logging.basicConfig(level=logging.INFO)
     uvicorn.run(create_app(settings), host=host, port=port)

@@ -28,3 +28,6 @@ dist/
 
 # Claude Code / Claude desktop app local config
 .claude/
+
+# IDE
+.idea/

@@ -40,7 +40,10 @@ from .runner import LineCallback, build_env, run_terraform, terraform_output_jso
 from .source import prepare_source
 from .storage import LocalStorage, Storage
 
-PROVIDER = "aws"
+PROVIDER_AWS = "aws"
+PROVIDER_DO = "digitalocean"
+SUPPORTED_PROVIDERS = (PROVIDER_AWS, PROVIDER_DO)
+PROVIDER = PROVIDER_AWS
 
 # Statuses the TTL reaper destroys automatically. Not destroy_failed: a destroy that failed for a
 # reason other than credentials needs a human to read the log first (the UI shows it).
@@ -225,24 +228,106 @@ class Engine:
                 f"Nothing was changed. AWS said: {message}"
             )
 
+    def set_do_credentials(self, do_token: str) -> None:
+        """Store DigitalOcean Personal Access Token (encrypted with the user's master key)."""
+        token = do_token.strip()
+        if not token:
+            raise StudioError("DigitalOcean token cannot be empty")
+        payload = {"do_token": token}
+        blob = crypto.encrypt(self.master_key, json.dumps(payload).encode(), f"credentials:{self.user_id}:{PROVIDER_DO}")
+        self.db.set_credentials(self.user_id, PROVIDER_DO, blob)
+
+    @staticmethod
+    def verify_do_credentials(do_token: str) -> tuple[bool, str]:
+        """Ask DigitalOcean who this token belongs to (doctl account get), if doctl is installed."""
+        doctl = shutil.which("doctl")
+        if doctl is None:
+            return True, "doctl CLI not found: credentials saved without verification"
+        try:
+            result = subprocess.run(
+                [doctl, "account", "get", "--access-token", do_token, "--format", "Email", "--no-header"],
+                capture_output=True, text=True, timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "timeout while contacting DigitalOcean"
+        if result.returncode != 0:
+            return False, result.stderr.strip() or "DigitalOcean rejected the token"
+        email = result.stdout.strip()
+        return True, f"verified: {email}" if email else "verified"
+
+    def check_do_credentials(self) -> tuple[str, str]:
+        """Do the stored DigitalOcean credentials work right now? Returns (state, message)."""
+        if self.db.get_credentials(self.user_id, PROVIDER_DO) is None:
+            return "missing", "no DigitalOcean credentials configured"
+        if not self.settings.verify_credentials:
+            return "unchecked", "credentials check disabled"
+        if shutil.which("doctl") is None:
+            return "unchecked", "doctl CLI not installed: credentials cannot be checked"
+        token = self._do_token()
+        ok, message = self.verify_do_credentials(token)
+        if ok:
+            return "valid", message.removeprefix("verified: ")
+        return "rejected", message
+
+    def require_valid_do_credentials(self) -> None:
+        """Raise StudioError if DigitalOcean rejects the stored credentials (or none are stored)."""
+        state, message = self.check_do_credentials()
+        if state == "missing":
+            raise StudioError("no DigitalOcean credentials configured: add them on the Cloud credentials page")
+        if state == "rejected":
+            raise StudioError(
+                "DigitalOcean token rejected: save a fresh one on the Cloud credentials page and retry. "
+                f"Nothing was changed. DigitalOcean said: {message}"
+            )
+
+    def check_credentials(self, provider: str = PROVIDER_AWS) -> tuple[str, str]:
+        if provider == PROVIDER_DO:
+            return self.check_do_credentials()
+        return self.check_aws_credentials()
+
+    def require_valid_credentials(self, provider: str = PROVIDER_AWS) -> None:
+        if provider == PROVIDER_DO:
+            self.require_valid_do_credentials()
+        else:
+            self.require_valid_aws_credentials()
+
     def _preflight(self, deployment_id: str) -> None:
         """Before Terraform starts: stop with a clear error, recorded on the deployment, if the credentials fail."""
+        dep = self._get(deployment_id)
+        provider = dep["provider"] or PROVIDER_AWS
         try:
-            self.require_valid_aws_credentials()
+            if provider == PROVIDER_DO:
+                self.require_valid_do_credentials()
+            else:
+                self.require_valid_aws_credentials()
         except StudioError as exc:
             self.db.update_deployment(deployment_id, last_error=str(exc))
             raise
 
     def aws_credentials_info(self) -> sqlite3.Row | None:
         """Metadata only (when they were set), never the values."""
-        return self.db.get_credentials(self.user_id, PROVIDER)
+        return self.db.get_credentials(self.user_id, PROVIDER_AWS)
+
+    def do_credentials_info(self) -> sqlite3.Row | None:
+        """Metadata only (when they were set), never the values."""
+        return self.db.get_credentials(self.user_id, PROVIDER_DO)
+
+    def credentials_info(self, provider: str = PROVIDER_AWS) -> sqlite3.Row | None:
+        return self.db.get_credentials(self.user_id, provider)
 
     def _aws_env(self) -> dict[str, str]:
-        row = self.db.get_credentials(self.user_id, PROVIDER)
+        row = self.db.get_credentials(self.user_id, PROVIDER_AWS)
         if row is None:
             raise StudioError("no AWS credentials configured: run 'studio creds set'")
-        plain = crypto.decrypt(self.master_key, row["ciphertext"], f"credentials:{self.user_id}:{PROVIDER}")
+        plain = crypto.decrypt(self.master_key, row["ciphertext"], f"credentials:{self.user_id}:{PROVIDER_AWS}")
         return json.loads(plain)
+
+    def _do_token(self) -> str:
+        row = self.db.get_credentials(self.user_id, PROVIDER_DO)
+        if row is None:
+            raise StudioError("no DigitalOcean credentials configured")
+        plain = crypto.decrypt(self.master_key, row["ciphertext"], f"credentials:{self.user_id}:{PROVIDER_DO}")
+        return json.loads(plain)["do_token"]
 
     # --- helpers -----------------------------------------------------------
 
@@ -261,7 +346,9 @@ class Engine:
     def _workdir(self, deployment_id: str) -> Path:
         return self.settings.runs_dir / deployment_id
 
-    def _project_dir(self, workdir: Path) -> Path:
+    def _project_dir(self, workdir: Path, dep: sqlite3.Row | None = None) -> Path:
+        if dep is not None and dep["provider"] == PROVIDER_DO:
+            return workdir / "projects/digitalocean"
         return workdir / self.settings.project_subdir
 
     def _archive_workdir(self, dep: sqlite3.Row, workdir: Path) -> None:
@@ -347,12 +434,33 @@ class Engine:
 
     # --- public operations -------------------------------------------------
 
-    def create_deployment(self, tfvars_text: str, name: str | None = None, ttl_value: str = ttl.DEFAULT_TTL) -> str:
+    def create_deployment(
+        self,
+        tfvars_text: str,
+        name: str | None = None,
+        ttl_value: str = ttl.DEFAULT_TTL,
+        provider: str | None = None,
+    ) -> str:
         """Register a new deployment (no cloud resources yet). Returns its id.
 
         ttl_value: time to live (e.g. "24h"); after it the lab is destroyed automatically.
         """
-        self._aws_env()  # fail early if credentials are missing
+        if provider is None:
+            if re.search(r'^\s*do_token\s*=', tfvars_text, re.MULTILINE):
+                provider = PROVIDER_DO
+            else:
+                provider = PROVIDER_AWS
+
+        if provider == PROVIDER_DO:
+            if not re.search(r'^\s*do_token\s*=', tfvars_text, re.MULTILINE):
+                do_token = self._do_token()
+                tfvars_text = f'{tfvars_text.rstrip()}\ndo_token = "{do_token}"\n'
+            else:
+                if self.db.get_credentials(self.user_id, PROVIDER_DO) is not None:
+                    self.require_valid_do_credentials()
+        else:
+            self._aws_env()  # fail early if credentials are missing
+
         try:
             expiry = ttl.expires_at(ttl_value)
         except ttl.TTLError as exc:
@@ -360,9 +468,10 @@ class Engine:
         prefix, region = parse_tfvars(tfvars_text)
         clash = self.db.find_live_by_prefix(self.user_id, prefix, region)
         if clash is not None:
+            prov_label = "DigitalOcean" if provider == PROVIDER_DO else "AWS"
             raise StudioError(
                 f"deployment {clash['id']} already uses prefix {prefix!r} in region {region!r}: "
-                "AWS resource names would collide, change 'prefix' in the tfvars"
+                f"{prov_label} resource names would collide, change 'prefix' in the tfvars"
             )
         deployment_id = f"hc-{uuid.uuid4().hex[:8]}"
         wrapped = crypto.encrypt(self.master_key, crypto.generate_key(), f"dek:{deployment_id}")
@@ -370,7 +479,7 @@ class Engine:
             id=deployment_id,
             user_id=self.user_id,
             name=name or prefix or deployment_id,
-            provider=PROVIDER,
+            provider=provider,
             prefix=prefix,
             region=region,
             status="pending",
@@ -386,9 +495,10 @@ class Engine:
         return deployment_id
 
     def create_lab(self, spec: LabSpec, name: str | None = None, ttl_value: str = ttl.DEFAULT_TTL) -> str:
-        """Register a deployment from the 4 UI inputs; Harvester password and token are generated."""
-        tfvars = build_tfvars(spec, harvester_password=generate_secret(), join_token=generate_secret())
-        return self.create_deployment(tfvars, name=name, ttl_value=ttl_value)
+        """Register a deployment from the UI inputs; Harvester password and token are generated."""
+        do_token = self._do_token() if spec.provider == PROVIDER_DO else None
+        tfvars = build_tfvars(spec, harvester_password=generate_secret(), join_token=generate_secret(), do_token=do_token)
+        return self.create_deployment(tfvars, name=name, ttl_value=ttl_value, provider=spec.provider)
 
     # --- TTL -------------------------------------------------------------------
 
@@ -412,25 +522,29 @@ class Engine:
 
         start_destroy(deployment_id) runs the destroy: synchronously for `studio reap`,
         as a background job for the web reaper. Labs busy with another operation are
-        skipped and picked up next time. If AWS rejects the credentials, nothing is started:
+        skipped and picked up next time. If cloud credentials reject the call, nothing is started:
         the reason is recorded on each lab and the destroy runs on a later call, after
         fresh credentials are saved.
         """
         rows = [r for r in self.expired_deployments() if r["lock_pid"] is None]
         messages: list[str] = []
-        if any(r["archive_key"] for r in rows):  # never-applied labs need no AWS call
-            state, message = self.check_aws_credentials()
-            if state in ("missing", "rejected"):
-                error = (
-                    "TTL expired: automatic destroy waiting for valid AWS credentials. Save fresh ones "
-                    f"and it will run automatically. AWS said: {message}"
-                )
-                for r in rows:
-                    if r["archive_key"]:
+        skipped_ids: set[str] = set()
+        for prov in (PROVIDER_AWS, PROVIDER_DO):
+            prov_rows = [r for r in rows if r["archive_key"] and (r["provider"] or PROVIDER_AWS) == prov]
+            if prov_rows:
+                state, message = self.check_credentials(prov)
+                if state in ("missing", "rejected"):
+                    prov_label = "DigitalOcean" if prov == PROVIDER_DO else "AWS"
+                    error = (
+                        f"TTL expired: automatic destroy waiting for valid {prov_label} credentials. Save fresh ones "
+                        f"and it will run automatically. {prov_label} said: {message}"
+                    )
+                    for r in prov_rows:
                         self.db.update_deployment(r["id"], last_error=error)
-                        messages.append(f"{r['id']}: TTL expired, waiting for valid AWS credentials")
-                rows = [r for r in rows if not r["archive_key"]]
-        for r in rows:
+                        messages.append(f"{r['id']}: TTL expired, waiting for valid {prov_label} credentials")
+                        skipped_ids.add(r["id"])
+
+        for r in [r for r in rows if r["id"] not in skipped_ids]:
             messages.append(f"{r['id']}: TTL expired ({r['expires_at']}), destroying")
             start_destroy(r["id"])
         return messages
@@ -439,7 +553,7 @@ class Engine:
     def reap_all(settings: Settings, start_destroy: Callable[[str, str], object]) -> list[str]:
         """`reap` for every user: the TTL applies to all labs, whoever owns them.
 
-        start_destroy(user_id, deployment_id) runs the destroy as that user (with their AWS credentials).
+        start_destroy(user_id, deployment_id) runs the destroy as that user (with their cloud credentials).
         """
         db = Database(settings.db_path)
         try:
@@ -471,7 +585,11 @@ class Engine:
         if dep["status"] in ("destroyed", "destroying"):
             raise StudioError(f"deployment {deployment_id} is {dep['status']}")
         self._preflight(deployment_id)
-        env = build_env(self.settings, self._aws_env())
+        provider = dep["provider"] or PROVIDER_AWS
+        if provider == PROVIDER_DO:
+            env = build_env(self.settings, {})
+        else:
+            env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "apply") as sess:
             self.db.update_deployment(deployment_id, status="applying", last_error=None)
@@ -485,9 +603,9 @@ class Engine:
                     commit = prepare_source(self.settings, sess.workdir)
                     self.db.update_deployment(deployment_id, source_commit=commit)
 
-                project = self._project_dir(sess.workdir)
+                project = self._project_dir(sess.workdir, dep)
                 if not project.is_dir():
-                    raise StudioError(f"{self.settings.project_subdir} not found in the source")
+                    raise StudioError(f"{project.relative_to(sess.workdir)} not found in the source")
                 _write_private(project / "terraform.tfvars", self._tfvars(dep))
                 rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
             if rc == 0:
@@ -514,7 +632,11 @@ class Engine:
             self.db.update_deployment(deployment_id, status="destroyed")
             return "destroyed"
         self._preflight(deployment_id)
-        env = build_env(self.settings, self._aws_env())
+        provider = dep["provider"] or PROVIDER_AWS
+        if provider == PROVIDER_DO:
+            env = build_env(self.settings, {})
+        else:
+            env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "destroy") as sess:
             sess.status = "destroy_failed"
@@ -522,7 +644,9 @@ class Engine:
             assert sess.log is not None
             with _PREPARE_LOCK:
                 self._restore_workdir(dep, sess.workdir)
-                project = self._project_dir(sess.workdir)
+                project = self._project_dir(sess.workdir, dep)
+                if not project.is_dir():
+                    raise StudioError(f"{project.relative_to(sess.workdir)} not found in the source")
                 rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
             if rc == 0:
                 rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)

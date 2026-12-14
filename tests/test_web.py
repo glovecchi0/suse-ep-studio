@@ -50,8 +50,23 @@ def test_invalid_prefixes(prefix):
 def test_tfvars_has_only_the_4_inputs_plus_generated_secrets():
     text = build_tfvars(LabSpec("lab1", "eu-central-1", True, 3), "Pw1aaaaaaaaaaaaaaaaa", "Tk1aaaaaaaaaaaaaaaaa")
     keys = [line.split("=")[0].strip() for line in text.splitlines()]
-    assert keys == ["prefix", "region", "spot_instance", "harvester_node_count", "harvester_password", "harvester_first_node_token"]
+    assert keys == [
+        "prefix",
+        "region",
+        "spot_instance",
+        "harvester_node_count",
+        "harvester_cluster_size",
+        "data_disk_count",
+        "data_disk_size",
+        "harvester_version",
+        "harvester_airgapped",
+        "harvester_witness_node",
+        "harvester_password",
+        "harvester_first_node_token",
+    ]
     assert "spot_instance              = true" in text
+    assert 'harvester_cluster_size     = "small"' in text
+    assert 'harvester_version          = "v1.9.1"' in text
 
 
 # --- API ------------------------------------------------------------------

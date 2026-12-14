@@ -19,6 +19,16 @@ ssh_public_key_path = null
 harvester_version = "v1.9.0"
 """
 
+TFVARS_DO = """\
+prefix = "{prefix}"
+region = "fra1"
+create_ssh_key_pair = true
+ssh_private_key_path = null
+ssh_public_key_path = null
+harvester_version = "v1.9.0"
+do_token = "dop_v1_fake_token_123456789"
+"""
+
 
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
@@ -28,6 +38,10 @@ def settings(tmp_path, monkeypatch):
     (src / "projects/aws/main.tf").write_text('module "x" { source = "../../modules/aws/ec2" }\n')
     (src / "modules/aws/ec2").mkdir(parents=True)
     (src / "modules/aws/ec2/main.tf").write_text("# module\n")
+    (src / "projects/digitalocean").mkdir(parents=True)
+    (src / "projects/digitalocean/main.tf").write_text('module "x" { source = "../../modules/digitalocean/droplet" }\n')
+    (src / "modules/digitalocean/droplet").mkdir(parents=True)
+    (src / "modules/digitalocean/droplet/main.tf").write_text("# module\n")
     (src / "docs").mkdir()
     (src / "docs/big.md").write_text("not copied\n")
 
@@ -76,6 +90,11 @@ def tfvars():
 
 
 @pytest.fixture
+def tfvars_do():
+    return lambda prefix="do-lab1": TFVARS_DO.format(prefix=prefix)
+
+
+@pytest.fixture
 def fake_sts(tmp_path, monkeypatch, settings):
     """Credentials checks ON, with a fake `aws` CLI first in PATH.
 
@@ -96,5 +115,38 @@ def fake_sts(tmp_path, monkeypatch, settings):
     aws.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("EP_STUDIO_SKIP_CREDS_VERIFY")
+    monkeypatch.delenv("FAKE_AWS_REJECT", raising=False)
+    return load_settings()
+
+
+@pytest.fixture
+def fake_doctl(tmp_path, monkeypatch, settings):
+    """DigitalOcean (and AWS) credentials checks ON, with fake `doctl` and `aws` CLIs first in PATH.
+
+    Returns settings with verify_credentials=True.
+    """
+    bindir = tmp_path / "fake-doctl-bin"
+    bindir.mkdir()
+    doctl = bindir / "doctl"
+    doctl.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "$FAKE_DO_REJECT" ]; then\n'
+        '  echo "Error: Unable to authenticate you" >&2; exit 1\n'
+        "fi\n"
+        "echo user@example.com\n"
+    )
+    doctl.chmod(0o755)
+    aws = bindir / "aws"
+    aws.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "$FAKE_AWS_REJECT" ]; then\n'
+        '  echo "The security token included in the request is expired" >&2; exit 254\n'
+        "fi\n"
+        "echo arn:aws:sts::123456789012:assumed-role/lab/user@example.com\n"
+    )
+    aws.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("EP_STUDIO_SKIP_CREDS_VERIFY")
+    monkeypatch.delenv("FAKE_DO_REJECT", raising=False)
     monkeypatch.delenv("FAKE_AWS_REJECT", raising=False)
     return load_settings()

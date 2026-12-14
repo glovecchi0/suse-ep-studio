@@ -7,7 +7,7 @@
 <div class="overflow-auto">
 <table class="striped">
   <thead>
-    <tr><th>Name</th>{% if everyone %}<th>Owner</th>{% endif %}<th>Status</th><th>Prefix</th><th>Region</th><th>Auto-destroy</th><th>Harvester</th><th>Created</th></tr>
+    <tr><th>Name</th>{% if everyone %}<th>Owner</th>{% endif %}<th>Status</th><th>Provider</th><th>Prefix</th><th>Region</th><th>Auto-destroy</th><th>Harvester</th><th>Created</th></tr>
   </thead>
   <tbody>
   {% for d in deployments %}
@@ -15,6 +15,7 @@
       <td><a href="/instances/{{ d.id }}"><strong>{{ d.name }}</strong></a><br><small class="muted">{{ d.id }}</small></td>
       {% if everyone %}<td>{{ owner_link(d.owner_login) }}</td>{% endif %}
       <td><span class="badge {{ badge(d.status) }}">{{ d.status }}</span></td>
+      <td><small>{{ d.provider or 'aws' }}</small></td>
       <td><code>{{ d.prefix }}</code></td>
       <td>{{ d.region }}</td>
       <td>

@@ -2,13 +2,13 @@
 <div class="row">
   <hgroup>
     <h2>{{ dep.name }}</h2>
-    <p>{% if not is_owner %}owner <strong>{{ owner_link(owner_login) }}</strong> · {% endif %}<code>{{ dep.id }}</code> · prefix <code>{{ dep.prefix }}</code> · {{ dep.region }}</p>
+    <p>{% if not is_owner %}owner <strong>{{ owner_link(owner_login) }}</strong> · {% endif %}<code>{{ dep.id }}</code> · {{ dep.provider or 'aws' }} · prefix <code>{{ dep.prefix }}</code> · {{ dep.region }}</p>
   </hgroup>
   <span class="badge big {{ badge(dep.status) }}">{{ dep.status }}</span>
 </div>
 
 {% if not is_owner %}
-  <p class="notice warn">Admin view, read only: this lab belongs to {{ owner_link(owner_login) }} and runs in their AWS
+  <p class="notice warn">Admin view, read only: this lab belongs to {{ owner_link(owner_login) }} and runs in their cloud
     account. Only they can extend, retry or destroy it, or see its password and kubeconfig: contact them if
     something needs doing.</p>
 {% endif %}
@@ -73,7 +73,7 @@
         <p><button class="outline" hx-post="/instances/{{ dep.id }}/apply" hx-target="#action-msg">Retry apply</button></p>
       {% endif %}
       <p><button class="danger" hx-post="/instances/{{ dep.id }}/destroy" hx-target="#action-msg"
-                 hx-prompt="This deletes every AWS resource of this lab. Type the id ({{ dep.id }}) to confirm.">Destroy</button></p>
+                 hx-prompt="This deletes every cloud resource of this lab. Type the id ({{ dep.id }}) to confirm.">Destroy</button></p>
     {% endif %}
     <p id="action-msg" class="notice-slot"></p>
   </article>

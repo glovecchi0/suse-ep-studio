@@ -3,7 +3,7 @@
 Web UI, API and CLI to deploy and destroy
 [harvester-cloud](https://github.com/rancher/harvester-cloud) labs without touching Terraform.
 
-**Current stage: step 4, Kubernetes.** Scope: AWS only, `projects/aws` of harvester-cloud,
+**Current stage: step 4, Kubernetes.** Scope: **AWS** (`projects/aws`) and **DigitalOcean** (`projects/digitalocean`) of harvester-cloud,
 always from the **`main` branch** of the upstream GitHub repo. Real labs come from the web UI with
 GitHub login (one workspace per user, admins) or from the CLI (local, single user). The web UI
 without login is **only a demo**: nothing real is created (see [Login](#login-github)).
@@ -36,10 +36,13 @@ studio init
 # AWS credentials: paste the "export AWS_..." lines from the AWS access portal, then
 studio creds set --from-env
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+
+# DigitalOcean credentials: save your Personal Access Token (do_token)
+studio creds set --do-token dop_v1_your_token_here
 ```
 
 ```bash
-# a lab
+# a lab (AWS or DigitalOcean)
 studio deploy --tfvars ./lab.tfvars --name test1     # destroyed automatically after 24h
 studio deploy --tfvars ./lab.tfvars --ttl 3d         # need it longer? set a longer TTL
 studio show <id>
@@ -82,27 +85,44 @@ unset EP_STUDIO_GITHUB_CLIENT_ID EP_STUDIO_GITHUB_CLIENT_SECRET EP_STUDIO_GITHUB
 ## Web UI
 
 ```bash
-studio web                     # without GitHub settings: DEMO on http://127.0.0.1:8080 (fake terraform, no AWS, no costs, ~/.ep-studio-dev)
-```
-
-```bash
+studio web                     # DEMO on http://127.0.0.1:8080 (fake terraform, no cloud calls, no costs, ~/.ep-studio-dev)
 scripts/dev-ui.sh              # the same DEMO, with a fake GitHub login (users alice, bob; admin carol)
+studio web --real              # REAL mode on http://127.0.0.1:8080 (real Terraform, real cloud credentials, data in ~/.ep-studio)
+scripts/real-ui.sh             # shortcut for studio web --real
 ```
 
-With the GitHub settings, `studio web` is the real thing: see [Login](#login-github).
+With the GitHub settings (or with `--real` / `scripts/real-ui.sh`), `studio web` connects to real cloud providers.
 
 Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 [Pico CSS](https://picocss.com)): everything is Python, no Node.js. Three sections:
 
 | Section | What you do there |
 |---|---|
-| **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
-| **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
-| **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)); after submit the same page shows the deploy live |
+| **Cloud credentials** | configure AWS credentials (verified with STS) or DigitalOcean Personal Access Token (`do_token`, verified with doctl); stored encrypted |
+| **Instances** | list of your labs with provider, region and status (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated Harvester password, kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
+| **Create** | customize your lab: provider (**AWS** or **DigitalOcean**), `prefix`, `region` (e.g. `eu-central-1` for AWS, `fra1` for DigitalOcean), `harvester_version` (e.g. `v1.9.1`), `harvester_node_count` (1, 3, 5), `harvester_cluster_size` (`small` or `medium`), `data_disk_count` and `data_disk_size` (in GB), `harvester_witness_node` (forces 3 nodes), `harvester_airgapped`, plus for AWS `spot_instance`, and **Auto-destroy after** (default 24h); after submit the page shows the deploy live |
+
+### Customizable Lab Variables
+
+Both the Web UI and the API support customizing all standard harvester-cloud variables:
+
+| Variable | Allowed values / format | Default | Notes |
+|---|---|---|---|
+| `provider` | `aws`, `digitalocean` | `aws` | Cloud provider |
+| `prefix` | 3–20 chars (`[a-z][a-z0-9-]{1,18}[a-z0-9]`) | required | Prefix for cloud resources and the sslip.io URL |
+| `region` | AWS or DigitalOcean regions | `eu-central-1` / `fra1` | Target cloud region |
+| `harvester_version` | String starting with `v` (e.g. `v1.9.1`, `v1.4.1`) | `v1.9.1` | Harvester release tag |
+| `harvester_node_count` | `1`, `3`, `5` | `1` | Number of Harvester nodes |
+| `harvester_cluster_size` | `small`, `medium` | `small` | `small` (8 vCPUs, 32 GB RAM) or `medium` (16 vCPUs, 64 GB RAM) |
+| `data_disk_count` | Integer $\ge 1$ | `1` | Additional data disks attached per node |
+| `data_disk_size` | Size in GB ($\ge 10$) | `350` | Size of each additional data disk |
+| `harvester_witness_node` | boolean | `false` | Deploy 1 witness node + 2 workers. **Locks / requires `harvester_node_count = 3`** |
+| `harvester_airgapped` | boolean | `false` | Disables outbound internet connectivity on nodes |
+| `spot_instance` | boolean | `false` | Preemptible instance pricing (**AWS only**) |
 
 The Harvester password and join token are generated per lab (never the public example values).
 htmx and Pico CSS are loaded from the jsDelivr CDN, so the browser needs internet access (it needs
-it anyway to reach AWS and the lab).
+it anyway to reach AWS / DigitalOcean and the lab).
 
 The same features are available as a JSON API (interactive docs at <http://127.0.0.1:8080/docs>). With
 the login on, the API uses the same session cookie as the pages: without it every endpoint answers
@@ -110,9 +130,9 @@ the login on, the API uses the same session cookie as the pages: without it ever
 
 | Endpoint | Purpose |
 |---|---|
-| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
-| `GET /api/options` | regions, node counts, prefix rule, defaults |
-| `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`) |
+| `GET/PUT /api/credentials` | status / save cloud credentials (AWS or DigitalOcean via `?provider=digitalocean` or `do_token` field); `GET ?check=true` asks cloud whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
+| `GET /api/options` | supported providers (`aws`, `digitalocean`), regions per provider, node counts, prefix rule, defaults |
+| `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); specify `provider` ("aws" or "digitalocean"), `prefix`, `region`, `ttl` in the body |
 | `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
@@ -175,7 +195,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | Path | What | When it exists |
 |---|---|---|
 | `~/.ep-studio/cache/source/` | full git clone of `rancher/harvester-cloud`; `git fetch` on every new deploy | always |
-| `~/.ep-studio/runs/<id>/` | per-deployment copy of `modules/` + `projects/` at the commit picked at deploy time; Terraform runs in `runs/<id>/projects/aws/` | **only while Terraform runs** |
+| `~/.ep-studio/runs/<id>/` | per-deployment copy of `modules/` + `projects/` at the commit picked at deploy time; Terraform runs in `runs/<id>/projects/aws/` (for AWS) or `runs/<id>/projects/digitalocean/` (for DigitalOcean) | **only while Terraform runs** |
 | `~/.ep-studio/storage/local/<id>/workdir.tar.gz.enc` | that same workdir with state, `.pem`, kubeconfig: compressed and encrypted | from the first apply until a successful destroy |
 
 - **New deployment** → latest commit of `main`.
@@ -192,14 +212,15 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `studio creds set` | prompts for AWS access key id, secret, session token (typing is invisible); stores them encrypted, replacing previous ones. **Not for temporary `ASIA…` keys**: macOS truncates pasted lines at 1024 chars, and session tokens are often longer |
 | `studio creds set --from-env` | **recommended for temporary keys**: reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` from the current shell |
 | `studio creds set --profile NAME` | reads a profile from `~/.aws/credentials` |
-| `... --no-verify` | skip the check. By default, if the `aws` CLI is installed, credentials are verified with `aws sts get-caller-identity` and **not saved** if AWS rejects them |
-| `studio creds status` | whether credentials are configured, when they were set, and whether **AWS accepts them now** (never the values). Exit code 1 if AWS rejects them |
+| `studio creds set --do-token [TOKEN]` | stores DigitalOcean API token (`do_token`). If flag is passed without value, reads `DIGITALOCEAN_TOKEN` or `DO_TOKEN` from the shell, or prompts |
+| `... --no-verify` | skip the verification check. By default credentials are verified with `aws sts get-caller-identity` (AWS) or `doctl account get` (DigitalOcean) if installed |
+| `studio creds status` | whether AWS and DigitalOcean credentials are configured, when they were set, and whether they are currently valid |
 
 ### Lifecycle
 
 | Command | What it does |
 |---|---|
-| `studio deploy --tfvars FILE [--name NAME] [--ttl 24h]` | creates a **new** deployment (new id) and runs `init` + `apply` with live logs. Destroyed automatically after `--ttl` (default `24h`) |
+| `studio deploy --tfvars FILE [--provider aws\|digitalocean] [--name NAME] [--ttl 24h]` | creates a **new** deployment (new id) and runs `init` + `apply` with live logs. Auto-detects provider from tfvars (`do_token` present -> DigitalOcean, else AWS). Destroyed automatically after `--ttl` (default `24h`) |
 | `studio extend ID [--ttl 24h]` | postpones the automatic destroy by `--ttl` (from now if already expired) |
 | `studio reap [-v]` | destroys **now** the labs whose TTL has expired, of every user (`studio web` does it every minute; use this without the web UI, e.g. from cron) |
 | `studio apply ID` | re-runs `init` + `apply` on an **existing** deployment (after an error, Ctrl-C, `interrupted`) |
@@ -244,14 +265,17 @@ repositories and delete them after the destroy.
 
 ### tfvars rules
 
-Start from the upstream example
-([`projects/aws/terraform.tfvars.example`](https://github.com/rancher/harvester-cloud/blob/main/projects/aws/terraform.tfvars.example)).
+Start from the upstream examples
+([`projects/aws/terraform.tfvars.example`](https://github.com/rancher/harvester-cloud/blob/main/projects/aws/terraform.tfvars.example) or
+[`projects/digitalocean/terraform.tfvars.example`](https://github.com/rancher/harvester-cloud/blob/main/projects/digitalocean/terraform.tfvars.example)).
 Keep it outside git (`*.tfvars` is ignored).
 
 - change `harvester_password` and `harvester_first_node_token` from the example values;
 - `ssh_private_key_path` / `ssh_public_key_path` must stay `null` (the key must live in the workdir);
-- `prefix` + `region` must be unique among your live deployments (AWS names would collide);
-- no AWS credentials in the tfvars: they come from `studio creds set`.
+- `prefix` + `region` must be unique among your live deployments in that provider;
+- **Credentials handling**:
+  - **AWS**: Terraform reads credentials from process environment variables (`AWS_ACCESS_KEY_ID`, etc.) injected by the Studio runner. Never put AWS credentials in the tfvars.
+  - **DigitalOcean**: Terraform reads credentials via the `do_token` variable in `terraform.tfvars`. The Studio automatically injects your saved, encrypted `do_token` into the generated `terraform.tfvars` during deploys, and avoids passing local cloud environment variables.
 
 ## Auto-destroy (TTL)
 
@@ -279,18 +303,18 @@ What can stop it:
 
 | Case | What happens |
 |---|---|
-| AWS credentials expired (common: SSO keys last a few hours, a TTL often more) | nothing is touched; the lab shows *TTL expired: automatic destroy waiting for valid AWS credentials*. Save fresh credentials and the destroy runs within a minute (with `studio web`) or at the next `studio reap` |
+| Cloud credentials expired | nothing is touched; the lab shows *TTL expired: automatic destroy waiting for valid AWS / DigitalOcean credentials*. Save fresh credentials and the destroy runs within a minute (with `studio web`) or at the next `studio reap` |
 | another operation running on the lab | skipped, retried at the next check |
 | the automatic destroy itself fails (`destroy_failed`) | **not retried automatically**: a failed destroy needs someone to read its log. The lab page says so; fix and run the destroy by hand |
 | lab created before TTLs existed | no TTL, never destroyed automatically; set one with `studio extend` or *Set TTL* |
 
 ## Credentials check
 
-SSO credentials expire after a few hours and the export from the AWS access portal does not contain
-the expiry time, so the Studio cannot show a countdown. Instead it **asks AWS** (`aws sts
-get-caller-identity`, about one second) whether the saved credentials still work:
+SSO credentials expire after a few hours and API tokens may be revoked. The Studio checks whether
+saved credentials work with the provider (`aws sts get-caller-identity` for AWS, `doctl account get`
+for DigitalOcean):
 
-| When | What happens if AWS rejects them |
+| When | What happens if the cloud rejects them |
 |---|---|
 | saving them (`creds set`, Cloud credentials page) | not saved |
 | `studio deploy`, Create page, `POST /api/deployments` | refused, **no deployment is created** |
@@ -300,7 +324,7 @@ get-caller-identity`, about one second) whether the saved credentials still work
 
 Without this check, Terraform would fail halfway through, after creating part of the resources.
 Fix: save fresh credentials and run the same command / click the same button again. The check needs
-the `aws` CLI (if it is missing the check is skipped) and is disabled in demo mode and in the tests
+the provider CLI (`aws` / `doctl`; if missing the check is skipped) and is disabled in demo mode and in the tests
 (`EP_STUDIO_SKIP_CREDS_VERIFY=1`).
 
 ## How it works
@@ -310,7 +334,7 @@ Every deployment gets its own isolated, encrypted Terraform **workdir**:
 ```
 studio deploy ──▶ lock ──▶ runs/<id>/ (plaintext, temporary)      ──▶ storage/<user>/<id>/workdir.tar.gz.enc
                           ├─ modules/, projects/   (harvester-cloud main @ commit)
-                          └─ projects/aws/
+                          └─ projects/aws/ or projects/digitalocean/
                                terraform.tfvars, terraform.tfstate,
                                <prefix>-ssh_private_key.pem, <prefix>_kube_config.yml, ...
 ```

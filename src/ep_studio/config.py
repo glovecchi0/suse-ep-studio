@@ -41,9 +41,11 @@ class Settings:
     public_url: str | None = None
     # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
     fake_github: bool = False
-    # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
+    # The web UI without GitHub login is a demo: fake Terraform, no cloud calls, its own data folder.
     # Set only by demo_settings(); the CLI is never a demo.
     demo: bool = False
+    # Run the web UI against real cloud providers and real Terraform on localhost without GitHub OAuth.
+    real_ui: bool = False
 
     @property
     def auth_mode(self) -> str:
@@ -136,4 +138,5 @@ def load_settings() -> Settings:
         github_admin_team=os.environ.get("EP_STUDIO_GITHUB_ADMIN_TEAM") or "studio-admins",
         public_url=(os.environ.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
         fake_github=os.environ.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
+        real_ui=os.environ.get("EP_STUDIO_REAL", "").lower() in ("1", "true", "yes"),
     )

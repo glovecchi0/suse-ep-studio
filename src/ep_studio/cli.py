@@ -6,6 +6,7 @@ import argparse
 import configparser
 import getpass
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -63,6 +64,25 @@ def _creds_from_profile(profile: str) -> tuple[str, str, str | None]:
 
 def cmd_creds_set(args: argparse.Namespace) -> int:
     engine = _engine()
+    if getattr(args, "do_token", None) or getattr(args, "provider", None) == "digitalocean":
+        do_token = (
+            args.do_token
+            if getattr(args, "do_token", None) and args.do_token != "ENV"
+            else os.environ.get("DIGITALOCEAN_TOKEN") or os.environ.get("DO_TOKEN")
+        )
+        if not do_token:
+            do_token = getpass.getpass("DigitalOcean API token: ").strip()
+        if not do_token:
+            raise StudioError("DigitalOcean token cannot be empty")
+        if not args.no_verify:
+            ok, message = engine.verify_do_credentials(do_token)
+            print(message)
+            if not ok:
+                raise StudioError(f"credentials NOT saved: DigitalOcean rejected the token ({message})")
+        engine.set_do_credentials(do_token)
+        print("Saved.")
+        return 0
+
     if args.from_env:
         access_key_id = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
         secret = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
@@ -93,28 +113,50 @@ def cmd_creds_set(args: argparse.Namespace) -> int:
 
 def cmd_creds_status(args: argparse.Namespace) -> int:
     engine = _engine()
+    ret = 0
     info = engine.aws_credentials_info()
     if info is None:
         print("AWS credentials: not configured")
-        return 0
-    print(f"AWS credentials: configured (updated {info['updated_at']})")
-    state, message = engine.check_aws_credentials()
-    if state == "valid":
-        print(f"AWS check:       valid ({message})")
-    elif state == "rejected":
-        print(f"AWS check:       REJECTED, probably expired ({message})")
-        print("Save fresh ones: studio creds set --from-env")
-        return 1
     else:
-        print(f"AWS check:       not checked ({message})")
-    return 0
+        print(f"AWS credentials: configured (updated {info['updated_at']})")
+        state, message = engine.check_aws_credentials()
+        if state == "valid":
+            print(f"AWS check:       valid ({message})")
+        elif state == "rejected":
+            print(f"AWS check:       REJECTED, probably expired ({message})")
+            print("Save fresh ones: studio creds set --from-env")
+            ret = 1
+        else:
+            print(f"AWS check:       not checked ({message})")
+
+    do_info = engine.do_credentials_info()
+    if do_info is not None:
+        print(f"DigitalOcean:    configured (updated {do_info['updated_at']})")
+        do_state, do_message = engine.check_do_credentials()
+        if do_state == "valid":
+            print(f"DO check:        valid ({do_message})")
+        elif do_state == "rejected":
+            print(f"DO check:        REJECTED ({do_message})")
+            ret = 1
+        else:
+            print(f"DO check:        not checked ({do_message})")
+    return ret
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
     engine = _engine()
     tfvars = Path(args.tfvars).read_text()
-    engine.require_valid_aws_credentials()  # fail before creating a deployment
-    dep_id = engine.create_deployment(tfvars, name=args.name, ttl_value=args.ttl)
+    provider = getattr(args, "provider", None)
+    if not provider:
+        if re.search(r'^\s*do_token\s*=', tfvars, re.MULTILINE):
+            provider = "digitalocean"
+        else:
+            provider = "aws"
+    if provider == "digitalocean":
+        engine.require_valid_do_credentials()
+    else:
+        engine.require_valid_aws_credentials()  # fail before creating a deployment
+    dep_id = engine.create_deployment(tfvars, name=args.name, ttl_value=args.ttl, provider=provider)
     expiry = engine.get(dep_id)["expires_at"]
     print(f"Deployment {dep_id} created (auto-destroy at {expiry}, in {ttl.remaining(expiry)}; "
           f"'studio extend {dep_id} --ttl 24h' to keep it longer), running terraform apply...")
@@ -277,28 +319,33 @@ def cmd_sessions(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     from .web import serve
 
-    serve(host=args.host, port=args.port)  # prints the URL after checking the login settings
+    serve(host=args.host, port=args.port, real=getattr(args, "real", False))
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="studio", description="SUSE EP Studio - harvester-cloud labs on AWS")
+    p = argparse.ArgumentParser(prog="studio", description="SUSE EP Studio - harvester-cloud labs on AWS & DigitalOcean")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", help="create the Studio home, master key and database").set_defaults(func=cmd_init)
 
-    creds = sub.add_parser("creds", help="manage your AWS credentials").add_subparsers(dest="creds_cmd", required=True)
-    cs = creds.add_parser("set", help="store AWS credentials (encrypted); verified with STS if the aws CLI is installed")
+    creds = sub.add_parser("creds", help="manage your cloud credentials").add_subparsers(dest="creds_cmd", required=True)
+    cs = creds.add_parser("set", help="store cloud credentials (encrypted)")
     src = cs.add_mutually_exclusive_group()
     src.add_argument("--from-env", action="store_true",
                      help="read AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN from this shell")
     src.add_argument("--profile", help="read a profile from ~/.aws/credentials")
-    cs.add_argument("--no-verify", action="store_true", help="skip the STS check")
+    src.add_argument("--do-token", nargs="?", const="ENV",
+                     help="DigitalOcean API token (or read DIGITALOCEAN_TOKEN / DO_TOKEN from env)")
+    cs.add_argument("--provider", choices=["aws", "digitalocean"], default="aws",
+                    help="cloud provider to set credentials for (default: aws)")
+    cs.add_argument("--no-verify", action="store_true", help="skip the verification check")
     cs.set_defaults(func=cmd_creds_set)
     creds.add_parser("status", help="show whether credentials are configured").set_defaults(func=cmd_creds_status)
 
     d = sub.add_parser("deploy", help="create a deployment from a tfvars file and apply it")
-    d.add_argument("--tfvars", required=True, help="path to a harvester-cloud projects/aws terraform.tfvars")
+    d.add_argument("--tfvars", required=True, help="path to a harvester-cloud terraform.tfvars")
+    d.add_argument("--provider", choices=["aws", "digitalocean"], help="cloud provider (default: auto-detect from tfvars)")
     d.add_argument("--name", help="friendly name (default: the tfvars prefix)")
     d.add_argument("--ttl", default=ttl.DEFAULT_TTL,
                    help=f"destroy the lab automatically after this time, e.g. 8h, 3d (default {ttl.DEFAULT_TTL}, "
@@ -354,6 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("web", help="start the web UI and its API")
     w.add_argument("--host", default="127.0.0.1", help="listen address (default: localhost only)")
     w.add_argument("--port", type=int, default=8080)
+    w.add_argument("--real", action="store_true", help="run in REAL mode on localhost: uses real Terraform and real cloud credentials")
     w.set_defaults(func=cmd_web)
     return p
 

@@ -148,7 +148,7 @@ you click in the demo runs exactly the code paths the tests check.
 |---|---|
 | `test_parse_portal_exports_and_credentials_file` | the 3 formats copied from the AWS portal are understood (macOS/Linux, credentials file, PowerShell) |
 | `test_invalid_prefixes` | 7 bad prefixes are refused (too short/long, uppercase, leading digit, trailing or double `-`, injection attempt) |
-| `test_tfvars_has_only_the_4_inputs_plus_generated_secrets` | the generated tfvars contains only the 4 inputs plus the generated password/token |
+| `test_tfvars_has_only_the_4_inputs_plus_generated_secrets` | the generated tfvars contains all configured inputs plus the generated password/token |
 | `test_credentials_flow` | saving credentials through the API, without echoing them back |
 | `test_create_requires_credentials` | creating a lab without credentials is refused |
 | `test_validation_errors` | invalid inputs return 400 with a readable message |

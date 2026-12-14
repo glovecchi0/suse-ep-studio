@@ -12,7 +12,7 @@
 <body>
   <header class="container topbar">
     <nav>
-      <ul><li><a href="/instances" class="brand"><strong>SUSE EP Studio</strong></a> <small class="muted">harvester-cloud · AWS</small></li></ul>
+      <ul><li><a href="/instances" class="brand"><strong>SUSE EP Studio</strong></a> <small class="muted">harvester-cloud · AWS · DigitalOcean</small></li></ul>
       {% if user %}
       <ul>
         <li><a href="/instances" {% if nav == 'instances' %}aria-current="page"{% endif %}>Instances</a></li>
@@ -31,11 +31,11 @@
   </header>
   <main class="container">
     {% if demo_mode %}
-    <p class="notice warn demo-banner"><strong>DEMO</strong>: fake Terraform, no AWS, nothing real is created.
-      Any text is accepted as credentials: do not paste real ones. Real labs: GitHub login or the CLI.</p>
+    <p class="notice warn demo-banner"><strong>DEMO</strong>: fake Terraform, no AWS or DigitalOcean calls, nothing real is created.
+      Any text is accepted as credentials: do not paste real ones. Real labs: run with <code>--real</code>, GitHub login or the CLI.</p>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="container muted"><small>{% if demo_mode %}<strong>DEMO mode</strong> (fake Terraform, no AWS) · {% endif %}{% if auth_mode == 'local' %}no login, localhost only{% elif auth_mode == 'fake' %}fake GitHub login{% else %}GitHub login{% endif %} · data in {{ studio_home }} · <a href="/docs">API</a></small></footer>
+  <footer class="container muted"><small>{% if demo_mode %}<strong>DEMO mode</strong> (fake Terraform, no cloud calls) · {% endif %}{% if auth_mode == 'local' %}no login, localhost only{% elif auth_mode == 'fake' %}fake GitHub login{% else %}GitHub login{% endif %} · data in {{ studio_home }} · <a href="/docs">API</a></small></footer>
 </body>
 </html>
