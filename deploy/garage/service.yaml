@@ -1,0 +1,27 @@
+# S3 endpoint used by the Studio: http://ep-studio-garage:3900 (inside the cluster only).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ep-studio-garage
+spec:
+  selector:
+    app.kubernetes.io/component: garage
+  ports:
+    - name: s3
+      port: 3900
+      targetPort: s3
+---
+# Stable pod names for the StatefulSet (nodes talk to each other on the pod IPs they publish).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ep-studio-garage-headless
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: garage
+  ports:
+    - name: rpc
+      port: 3901
+      targetPort: rpc

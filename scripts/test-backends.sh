@@ -11,7 +11,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
-POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:17}"
+POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:18}" # the major of deploy/postgres.yaml
 GARAGE_IMAGE="${GARAGE_IMAGE:-dxflrs/garage:v2.6.0}"
 PG_PORT="${PG_PORT:-55432}"
 S3_PORT="${S3_PORT:-53900}"

@@ -1,6 +1,6 @@
-# One Studio. Exactly one: its data (SQLite, files) lives on a ReadWriteOnce volume, and the TTL
-# reaper and the running Terraform jobs must not run twice. Recreate = the old pod stops before the
-# new one starts.
+# One Studio. Exactly one: the TTL reaper and the running Terraform jobs must not run twice, and
+# Terraform's working folders are on a ReadWriteOnce volume. Recreate = the old pod stops before the
+# new one starts. Its data is in Postgres (deploy/postgres.yaml) and Garage (deploy/garage/).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +48,12 @@ spec:
                 secretKeyRef:
                   name: ep-studio-master-key
                   key: master-key
+            # The database: the URL in the Secret made by CloudNativePG for deploy/postgres.yaml.
+            - name: EP_STUDIO_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ep-studio-db-app
+                  key: uri
             # Trust X-Forwarded-Proto/For from the ingress: links and redirects use https.
             - name: FORWARDED_ALLOW_IPS
               value: "*"
@@ -56,6 +62,9 @@ spec:
             # EP_STUDIO_PUBLIC_URL: created with kubectl (docs/kubernetes.md), never in this repo.
             - secretRef:
                 name: ep-studio-github
+            # EP_STUDIO_S3_*: the Garage bucket and the Studio's key, created by deploy/garage.sh init.
+            - secretRef:
+                name: ep-studio-s3
           readinessProbe:
             httpGet:
               path: /login

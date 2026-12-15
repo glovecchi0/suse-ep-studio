@@ -1,0 +1,9 @@
+# Garage, the S3 store of the Studio. Included by deploy/kustomization.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - crd.yaml
+  - rbac.yaml
+  - configmap.yaml
+  - service.yaml
+  - statefulset.yaml

@@ -1,0 +1,30 @@
+# The Studio's database: Postgres run by the CloudNativePG operator (installed once per cluster, see
+# docs/kubernetes.md). Two instances on two different nodes: if the primary's node goes away, the
+# replica takes over. The operator creates the Secret `ep-studio-db-app` (user `studio`, a random
+# password); deploy/deployment.yaml reads its `uri` key. Nobody types or sees that password.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ep-studio-db
+spec:
+  instances: 2
+  # Pinned major version: an operator upgrade must not move the database to a new major by itself.
+  # Minor updates (18.x) come with the image.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18-system-trixie
+  bootstrap:
+    initdb:
+      database: studio
+      owner: studio
+  # No storageClass: the cluster's default. Postgres keeps its own copy on each instance.
+  storage:
+    size: 5Gi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred # a one-node test cluster still works
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

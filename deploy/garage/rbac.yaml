@@ -1,0 +1,26 @@
+# Garage may read and write its node objects in this namespace, and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ep-studio-garage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ep-studio-garage
+rules:
+  - apiGroups: ["deuxfleurs.fr"]
+    resources: ["garagenodes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ep-studio-garage
+subjects:
+  - kind: ServiceAccount
+    name: ep-studio-garage
+roleRef:
+  kind: Role
+  name: ep-studio-garage
+  apiGroup: rbac.authorization.k8s.io

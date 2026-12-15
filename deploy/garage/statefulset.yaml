@@ -1,0 +1,108 @@
+# Garage: the S3 store for the Studio's encrypted lab archives and logs. Three nodes, preferably on
+# three different Kubernetes nodes; each object is kept on all three, and two are enough to work.
+# After the first start, deploy/garage.sh init joins the nodes, then creates the bucket and its key.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ep-studio-garage
+spec:
+  replicas: 3
+  serviceName: ep-studio-garage-headless
+  # All at once: a node is "ready" only once the cluster is formed, which needs the others running.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: garage
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: garage
+    spec:
+      serviceAccountName: ep-studio-garage
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: garage
+      containers:
+        - name: garage
+          image: dxflrs/garage:v2.6.0
+          command: ["/garage", "server"]
+          env:
+            - name: GARAGE_RPC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ep-studio-garage
+                  key: rpc-secret
+            - name: RUST_LOG
+              value: garage=info,garage_net=warn # without the second part, every RPC connection is logged
+          ports:
+            - name: s3
+              containerPort: 3900
+            - name: rpc
+              containerPort: 3901
+            - name: admin
+              containerPort: 3903
+          # Ready = this node can serve requests (enough nodes reachable). Alive = the process answers.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: admin
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/garage.toml
+              subPath: garage.toml
+            - name: meta
+              mountPath: /mnt/meta
+            - name: data
+              mountPath: /mnt/data
+      volumes:
+        - name: config
+          configMap:
+            name: ep-studio-garage
+  # No storageClassName: the cluster's default. Garage keeps its own copies on three nodes.
+  volumeClaimTemplates:
+    - metadata:
+        name: meta
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi

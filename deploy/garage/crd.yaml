@@ -1,0 +1,35 @@
+# Garage nodes find each other through these objects (one per node, in the ep-studio namespace).
+# Created here, so Garage itself needs no right on cluster-wide definitions (skip_crd = true in
+# garage.toml). Same definition as Garage's own (src/rpc/kubernetes.rs: group deuxfleurs.fr, v1).
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: garagenodes.deuxfleurs.fr
+spec:
+  group: deuxfleurs.fr
+  scope: Namespaced
+  names:
+    kind: GarageNode
+    plural: garagenodes
+    singular: garagenode
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [address, hostname, port]
+              properties:
+                address:
+                  type: string
+                hostname:
+                  type: string
+                port:
+                  type: integer
+                  minimum: 0
+                  maximum: 65535

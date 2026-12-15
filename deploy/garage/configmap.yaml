@@ -1,0 +1,33 @@
+# Garage configuration. The RPC secret (shared by the nodes) is not here: it comes from the Secret
+# ep-studio-garage (deploy/garage.sh secret) through GARAGE_RPC_SECRET.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ep-studio-garage
+data:
+  garage.toml: |
+    metadata_dir = "/mnt/meta"
+    data_dir = "/mnt/data"
+    db_engine = "lmdb"
+    # Every object on 3 nodes; reads and writes need 2 of them (read-after-write consistency).
+    replication_factor = 3
+    consistency_mode = "consistent"
+    # A copy of the metadata database every 6 hours, to recover a node whose metadata is damaged.
+    metadata_auto_snapshot_interval = "6h"
+    rpc_bind_addr = "[::]:3901"
+    # No rpc_public_addr: each node publishes its pod IP through the GarageNode objects below.
+
+    [kubernetes_discovery]
+    # Must be the namespace the Studio is installed in.
+    namespace = "ep-studio"
+    service_name = "ep-studio-garage"
+    skip_crd = true
+
+    [s3_api]
+    s3_region = "garage"
+    api_bind_addr = "[::]:3900"
+    root_domain = ".s3.garage.localhost"
+
+    [admin]
+    # Only /health is used (probes); without an admin token the rest of the admin API is disabled.
+    api_bind_addr = "[::]:3903"

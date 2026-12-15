@@ -12,6 +12,8 @@ labels:
 resources:
   - namespace.yaml
   - pvc.yaml
+  - postgres.yaml # needs the CloudNativePG operator (docs/kubernetes.md)
+  - garage
   - deployment.yaml
   - service.yaml
   - ingress.yaml

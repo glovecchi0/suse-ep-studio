@@ -149,8 +149,10 @@ filled in at install time. How to use them: [kubernetes.md](kubernetes.md).
 | File | Role |
 |---|---|
 | `kustomization.yaml` | lists the files below, namespace `ep-studio`, image tag |
-| `namespace.yaml`, `pvc.yaml`, `deployment.yaml`, `service.yaml`, `ingress.yaml` | the Studio: one replica, its data volume, HTTPS access |
+| `namespace.yaml`, `pvc.yaml`, `deployment.yaml`, `service.yaml`, `ingress.yaml` | the Studio: one replica, its working volume, HTTPS access |
 | `tls-self-signed.sh` | creates the self-signed HTTPS certificate Secret for a host |
+| `postgres.yaml` | the database: a 2-instance Postgres run by the CloudNativePG operator, which creates the Secret with its URL |
+| `garage/`, `garage.sh` | the S3 store (3-node Garage StatefulSet, its discovery objects and rights); the script makes its shared secret, then joins the nodes and creates the bucket and the Studio's key |
 | `master-key.sh` | the master key Secret, with its copy in AWS Secrets Manager: `create`, `restore`, `backup` |
 | `longhorn/` | optional, for Longhorn clusters: hourly and daily snapshots of the data volume (`kubectl apply -k deploy/longhorn`) |
 
