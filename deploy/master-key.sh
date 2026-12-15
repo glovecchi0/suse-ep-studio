@@ -40,7 +40,18 @@ account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null
   || die "no valid AWS credentials in this shell: export them as for the AWS CLI"
 
 k8s_secret_exists() { kubectl get secret "$K8S_SECRET" -n "$NAMESPACE" >/dev/null 2>&1; }
-aws_copy_exists() { aws secretsmanager describe-secret --secret-id "$KEY_SECRET_NAME" >/dev/null 2>&1; }
+# "missing", "active" or "deleted" (scheduled for deletion: unusable, and its name stays taken).
+aws_copy_state() {
+  local deleted
+  deleted="$(aws secretsmanager describe-secret --secret-id "$KEY_SECRET_NAME" --query DeletedDate --output text 2>/dev/null)" \
+    || { echo missing; return; }
+  if [ "$deleted" = "None" ]; then echo active; else echo deleted; fi
+}
+aws_copy_exists() { [ "$(aws_copy_state)" != "missing" ]; }
+refuse_if_deleted() {
+  [ "$(aws_copy_state)" = "deleted" ] && die "$KEY_SECRET_NAME is scheduled for deletion in AWS ($AWS_REGION). To reuse that key: aws secretsmanager restore-secret --secret-id $KEY_SECRET_NAME, then run this again. To start over with a new key (only if no data needs it): aws secretsmanager delete-secret --secret-id $KEY_SECRET_NAME --force-delete-without-recovery, then 'create'"
+  return 0
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -67,6 +78,8 @@ save_aws_copy() {
     --secret-string "file://$keyfile" >/dev/null
   echo "copy saved in AWS Secrets Manager: $KEY_SECRET_NAME (account $account, $AWS_REGION)"
 }
+
+refuse_if_deleted
 
 case "$ACTION" in
   create)
