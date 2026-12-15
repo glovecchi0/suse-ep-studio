@@ -183,7 +183,7 @@ Open `https://studio.<IP>.sslip.io`, accept the certificate warning, **Log in wi
 | logs | `kubectl logs -n ep-studio deploy/ep-studio -f` |
 | **new image** (after running the Image pipeline) | `kubectl rollout restart deploy/ep-studio -n ep-studio`: **not while a lab is being created or destroyed** (see below) |
 | new version of the manifests | the `kubectl kustomize … \| kubectl apply -f -` command of step 8 again |
-| Postgres status | `kubectl get cluster -n ep-studio` (`Cluster in healthy state`) |
+| Postgres status | `kubectl get clusters.postgresql.cnpg.io -n ep-studio` (`Cluster in healthy state`; the full name, because `cluster` alone may mean Cluster API's clusters) |
 | Garage status | `kubectl exec -n ep-studio ep-studio-garage-0 -- /garage status` |
 | any `studio` command (e.g. sessions) | `kubectl exec -n ep-studio deploy/ep-studio -- studio sessions` |
 | log everyone out | `kubectl exec -n ep-studio deploy/ep-studio -- studio sessions --all` |
@@ -255,7 +255,7 @@ if the data is gone for good, the key's copy in AWS Secrets Manager (`ep-studio/
 
 | What you see | Likely cause |
 |---|---|
-| pod `CreateContainerConfigError` | a Secret is missing: `ep-studio-github` (step 3), `ep-studio-master-key` (step 4), `ep-studio-s3` (step 9) or `ep-studio-db-app` (Postgres not created yet: `kubectl get cluster -n ep-studio`) |
+| pod `CreateContainerConfigError` | a Secret is missing: `ep-studio-github` (step 3), `ep-studio-master-key` (step 4), `ep-studio-s3` (step 9) or `ep-studio-db-app` (Postgres not created yet: `kubectl get clusters.postgresql.cnpg.io -n ep-studio`) |
 | Garage pods `CreateContainerConfigError` | the Secret `ep-studio-garage` is missing (step 6) |
 | Garage pods running but not ready | normal until step 9; after it, `garage status` shows which node is missing |
 | `kubectl apply` says `no matches for kind "Cluster"` | the CloudNativePG operator is not installed (step 5) |
