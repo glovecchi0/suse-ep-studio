@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-100 passed in 14.09s
+109 passed in 14.49s
 ```
 
 Useful variants:
@@ -55,6 +55,21 @@ Useful variants:
 
 Each test runs in its own temporary folder: your real `~/.ep-studio` and `~/.ep-studio-dev` are never
 touched, and no request reaches AWS.
+
+### On Postgres and Garage (the Kubernetes backends)
+
+The plain run uses what the CLI uses: SQLite and a folder. On Kubernetes the Studio uses Postgres and
+an S3 bucket on Garage instead (`EP_STUDIO_DATABASE_URL`, `EP_STUDIO_S3_*`). To run the **same** suite
+there, start Docker (or Rancher Desktop) and:
+
+```bash
+cd ~/suse/suse-ep-studio && scripts/test-backends.sh -q
+```
+
+It starts a Postgres and a one-node Garage in throw-away containers (random passwords and keys, made
+for this run), runs `pytest` with `EP_STUDIO_TEST_DATABASE_URL` and `EP_STUDIO_TEST_S3_*` pointing at
+them, and removes them. Each test gets its own Postgres schema and its own key prefix in the bucket.
+Extra arguments go to `pytest` (`scripts/test-backends.sh -k s3`).
 
 **Warnings are errors.** `pyproject.toml` sets `filterwarnings = ["error"]`: any warning fails the
 run, locally and in the CI. A deprecation warning today is a breakage after the next upgrade of a
@@ -192,6 +207,18 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_add_my_ip_button_for_a_public_client` | **Add my IP** appears only for a public browser address |
 | `test_api_accepts_allowed_ips` | the API takes `allowed_ips`, refuses IPv6, shows the limit in `/api/options` |
 
+### `test_backends.py`: Postgres, Garage and the Terraform environment
+
+| Test | Checks that… |
+|---|---|
+| `test_s3_storage_put_get_delete` | `S3Storage` (on moto, an in-memory S3) stores, reads and deletes under its prefix; a missing object gives the same error as on disk |
+| `test_s3_storage_refuses_bad_keys` | empty, absolute and `..` keys are refused, as on disk |
+| `test_make_storage_picks_the_backend` | a folder without `EP_STUDIO_S3_ENDPOINT`, S3 with it; a half-configured S3 names what is missing |
+| `test_s3_credentials_are_the_studio_ones_not_the_machine_ones` | the S3 client uses `EP_STUDIO_S3_*`, never the machine's `AWS_*` |
+| `test_terraform_never_sees_the_studio_settings` | Terraform gets no `EP_STUDIO_*` variable (master key, GitHub, database, S3 secrets) and no machine `AWS_*`, only the user's credentials |
+| `test_demo_always_uses_its_own_sqlite_and_folder` | the demo ignores the Postgres and S3 settings |
+| `test_the_suite_runs_on_the_backends_asked_for` | with `scripts/test-backends.sh` the engine really uses Postgres and S3, not a silent SQLite fallback |
+
 ### `test_auth.py`: login and who sees what
 
 GitHub is replaced by `FakeGitHub` (the same one as the demo mode): no network.
@@ -247,7 +274,7 @@ Two workflows in `.github/workflows/` run on every push and pull request to `mai
 
 | Workflow | What it checks |
 |---|---|
-| `tests.yaml` (**Tests**) | installs the Studio in a fresh virtualenv on a Linux runner and runs `pytest -v`. No AWS, no secrets: it uses the fake Terraform like your local run |
+| `tests.yaml` (**Tests**) | installs the Studio in a fresh virtualenv on a Linux runner and runs `pytest -v` twice: on SQLite and a folder, and on Postgres and Garage in containers (`scripts/test-backends.sh`). No AWS, no secrets: it uses the fake Terraform like your local run |
 | `verify-signed-off.yaml` (**Verify Signed-off-by**) | every commit of the PR has a `Signed-off-by:` trailer (DCO, see [CONTRIBUTING.md](../CONTRIBUTING.md)). Adapted from harvester-cloud |
 
 A PR is ready to merge only when both are green. If the sign-off check fails, add the trailer and

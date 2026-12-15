@@ -62,6 +62,8 @@ Nothing needs to be exported for normal use: the defaults are right.
 | `EP_STUDIO_GITHUB_CLIENT_ID`, `EP_STUDIO_GITHUB_CLIENT_SECRET`, `EP_STUDIO_GITHUB_ORG` | (unset) | turn on the GitHub login of the web UI (all three together, see [Login](#login-github)) |
 | `EP_STUDIO_GITHUB_TEAM`, `EP_STUDIO_GITHUB_ADMIN_TEAM` | `studio-users`, `studio-admins` | the teams of that org whose members may log in, as users or as admins |
 | `EP_STUDIO_EGRESS_IP` | (unset: asked to `icanhazip.com`) | the public IP AWS sees for this Studio, if the lookup gives a wrong one (see [Lab firewall](#lab-firewall-allowed-ips)) |
+| `EP_STUDIO_DATABASE_URL` | (unset: SQLite `studio.db`) | Postgres (`postgresql://user:password@host/db`) instead of SQLite. Meant for Kubernetes |
+| `EP_STUDIO_S3_ENDPOINT`, `EP_STUDIO_S3_BUCKET`, `EP_STUDIO_S3_ACCESS_KEY_ID`, `EP_STUDIO_S3_SECRET_ACCESS_KEY` | (unset: the `storage/` folder) | an S3 bucket (Garage) for the encrypted archives and logs, instead of the folder. Meant for Kubernetes; `EP_STUDIO_S3_REGION` (default `garage`) and `EP_STUDIO_S3_PREFIX` (default none) are optional. These keys are used only for this bucket, never for the labs |
 | `EP_STUDIO_PUBLIC_URL` | (unset) | the Studio's external URL (e.g. `https://studio.example.com`) when it runs behind a proxy |
 | `EP_STUDIO_DEMO_HOME` | `~/.ep-studio-dev` | data folder of the web demo (`studio web` without GitHub login); never the same as `EP_STUDIO_HOME` |
 | `FAKE_TF_DELAY` | `3` in the demo | seconds per step of the demo's fake Terraform: `1` for faster demos |

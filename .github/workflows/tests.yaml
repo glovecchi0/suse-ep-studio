@@ -34,3 +34,19 @@ jobs:
       # git is needed by the tests (fake harvester-cloud checkout); it is preinstalled on the runner.
       - name: Run tests
         run: .venv/bin/pytest -v
+
+  # The same suite on the Kubernetes backends: a real Postgres and a real Garage (S3) in containers
+  # (scripts/test-backends.sh). Docker is preinstalled on the runner.
+  pytest-postgres-garage:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Studio and test dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --upgrade pip
+          .venv/bin/pip install --quiet -e '.[dev]'
+      - name: Run tests on Postgres and Garage
+        run: scripts/test-backends.sh -v

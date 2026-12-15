@@ -81,7 +81,7 @@ def test_login_flow_opens_a_session_and_keeps_no_token(client, github_settings):
     assert "@alice" in page and "Log out" in page and ">admin<" not in page
     assert client.github.revoked == ["fake-token-1-alice"]  # GitHub token revoked right after the check
     # Only the hash of the cookie is stored.
-    db = Database(github_settings.db_path)
+    db = Database(github_settings.database)
     try:
         rows = db.conn.execute("SELECT * FROM sessions").fetchall()
         user = db.conn.execute("SELECT * FROM users WHERE id = 'gh-1001'").fetchone()
@@ -116,7 +116,7 @@ def test_logout_and_expiry_end_the_session(client, github_settings):
 
     login(client, "alice")
     assert client.get("/api/deployments").status_code == 200
-    db = Database(github_settings.db_path)
+    db = Database(github_settings.database)
     try:
         db.conn.execute("UPDATE sessions SET expires_at = ?", ((ttl.now() - timedelta(minutes=1)).isoformat(),))
     finally:

@@ -44,6 +44,16 @@ class Settings:
     # harvester-cloud does. Set it (EP_STUDIO_EGRESS_IP) when that answer is not the address AWS sees.
     egress_ip: str | None = None
     egress_ip_url: str = "https://ipv4.icanhazip.com/"
+    # --- where the data lives. Unset (CLI, local web UI, demo): a SQLite file and a folder under `home`.
+    # On Kubernetes: Postgres (EP_STUDIO_DATABASE_URL, postgresql://...) and an S3 bucket on Garage.
+    # The S3 credentials are passed to the S3 client only, never through AWS_* (those are the lab's).
+    database_url: str | None = None
+    s3_endpoint: str | None = None
+    s3_bucket: str | None = None
+    s3_region: str = "garage"
+    s3_access_key_id: str | None = None
+    s3_secret_access_key: str | None = None
+    s3_prefix: str = ""  # keys are stored under this prefix ("" = the bucket root)
     # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
     fake_github: bool = False
     # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
@@ -58,6 +68,11 @@ class Settings:
         if self.github_client_id or self.github_client_secret or self.github_org:
             return "github"
         return "local"
+
+    @property
+    def database(self) -> Path | str:
+        """What Database() opens: the Postgres URL if set, else the SQLite file."""
+        return self.database_url or self.db_path
 
     def check_auth(self) -> None:
         """Refuse half-configured login settings: a typo must not silently open the UI to everybody."""
@@ -124,7 +139,7 @@ def demo_settings(settings: Settings) -> Settings:
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_TERRAFORM}" "$@"\n')
     wrapper.chmod(0o755)
     return replace(settings, home=home, terraform_bin=str(wrapper), verify_credentials=False, demo=True,
-                   egress_ip=settings.egress_ip or "192.0.2.1")
+                   egress_ip=settings.egress_ip or "192.0.2.1", database_url=None, s3_endpoint=None)
 
 
 def load_settings() -> Settings:
@@ -144,4 +159,11 @@ def load_settings() -> Settings:
         egress_ip=os.environ.get("EP_STUDIO_EGRESS_IP") or None,
         public_url=(os.environ.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
         fake_github=os.environ.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
+        database_url=os.environ.get("EP_STUDIO_DATABASE_URL") or None,
+        s3_endpoint=os.environ.get("EP_STUDIO_S3_ENDPOINT") or None,
+        s3_bucket=os.environ.get("EP_STUDIO_S3_BUCKET") or None,
+        s3_region=os.environ.get("EP_STUDIO_S3_REGION") or "garage",
+        s3_access_key_id=os.environ.get("EP_STUDIO_S3_ACCESS_KEY_ID") or None,
+        s3_secret_access_key=os.environ.get("EP_STUDIO_S3_SECRET_ACCESS_KEY") or None,
+        s3_prefix=os.environ.get("EP_STUDIO_S3_PREFIX") or "",
     )

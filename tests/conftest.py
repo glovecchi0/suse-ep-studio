@@ -1,7 +1,9 @@
 import dataclasses
 import os
 import sys
+import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -20,8 +22,45 @@ harvester_version = "v1.9.0"
 """
 
 
+# The suite runs on SQLite and a folder. To run it on the Kubernetes backends too, point it at a
+# Postgres and an S3 bucket (Garage) made for tests (docs/testing.md): every test gets its own
+# Postgres schema and its own key prefix in the bucket, removed when the test ends.
+TEST_DATABASE_URL = os.environ.get("EP_STUDIO_TEST_DATABASE_URL")
+TEST_S3 = {name: os.environ.get(f"EP_STUDIO_TEST_S3_{name}")
+           for name in ("ENDPOINT", "BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY")}
+
+
 @pytest.fixture
-def settings(tmp_path, monkeypatch):
+def backends(monkeypatch):
+    """Point EP_STUDIO_DATABASE_URL / EP_STUDIO_S3_* at the test Postgres and Garage, if configured."""
+    for var in ("DATABASE_URL", "S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID",
+                "S3_SECRET_ACCESS_KEY", "S3_PREFIX"):
+        monkeypatch.delenv(f"EP_STUDIO_{var}", raising=False)
+    schema = None
+    if TEST_DATABASE_URL:
+        import psycopg
+
+        schema = f"t_{uuid.uuid4().hex}"
+        with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+            conn.execute(f"CREATE SCHEMA {schema}")
+        sep = "&" if "?" in TEST_DATABASE_URL else "?"
+        monkeypatch.setenv("EP_STUDIO_DATABASE_URL",
+                           f"{TEST_DATABASE_URL}{sep}options={quote(f'-c search_path={schema}')}")
+    if TEST_S3["ENDPOINT"]:
+        for name, value in TEST_S3.items():
+            if value:
+                monkeypatch.setenv(f"EP_STUDIO_S3_{name}", value)
+        monkeypatch.setenv("EP_STUDIO_S3_PREFIX", f"t-{uuid.uuid4().hex}")
+    yield
+    if schema:
+        import psycopg
+
+        with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch, backends):
     # Fake harvester-cloud checkout with the same layout as upstream.
     src = tmp_path / "harvester-cloud"
     (src / "projects/aws").mkdir(parents=True)

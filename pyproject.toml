@@ -10,12 +10,15 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "jinja2>=3.1",
     "python-multipart>=0.0.9",
+    "psycopg[binary]>=3.2",  # Postgres, when EP_STUDIO_DATABASE_URL is set (Kubernetes)
+    "boto3>=1.35",  # S3 (Garage), when EP_STUDIO_S3_ENDPOINT is set (Kubernetes)
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8",
     "httpx2>=2",  # HTTP client used by the FastAPI/Starlette TestClient
+    "moto[s3]>=5",  # in-memory S3 for the S3Storage tests
 ]
 
 [project.scripts]

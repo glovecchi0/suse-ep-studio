@@ -253,7 +253,7 @@ def start_session(settings: Settings, user: CurrentUser) -> str:
     """Store the user and a new session; returns the cookie value (only its hash is stored)."""
     token = secrets.token_urlsafe(32)
     expires = (ttl.now() + timedelta(hours=SESSION_HOURS)).isoformat(timespec="seconds")
-    db = Database(settings.db_path)
+    db = Database(settings.database)
     try:
         db.upsert_user(user.id, user.name, user.login)
         db.create_session(_hash(token), user.id, user.is_admin, expires)
@@ -265,7 +265,7 @@ def start_session(settings: Settings, user: CurrentUser) -> str:
 def session_user(settings: Settings, token: str | None) -> CurrentUser | None:
     if not token:
         return None
-    db = Database(settings.db_path)
+    db = Database(settings.database)
     try:
         row = db.get_session(_hash(token))
     finally:
@@ -278,7 +278,7 @@ def session_user(settings: Settings, token: str | None) -> CurrentUser | None:
 def end_session(settings: Settings, token: str | None) -> None:
     if not token:
         return
-    db = Database(settings.db_path)
+    db = Database(settings.database)
     try:
         db.delete_session(_hash(token))
     finally:
@@ -306,7 +306,7 @@ def resolve_owner(settings: Settings, user: CurrentUser, deployment_id: str, nee
     exists. Admins may only VIEW other users' labs: managing them or reading their secrets (lab
     password, kubeconfig) is for the owner alone.
     """
-    db = Database(settings.db_path)
+    db = Database(settings.database)
     try:
         owner = db.deployment_owner(deployment_id)
         owner_login = db.user_login(owner) if owner else None

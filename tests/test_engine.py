@@ -5,9 +5,15 @@ from datetime import UTC, timedelta
 import pytest
 
 from ep_studio.engine import Engine, StudioError
+from ep_studio.storage import S3Storage, make_storage
 
 
 def _all_storage_bytes(settings) -> bytes:
+    storage = make_storage(settings)
+    if isinstance(storage, S3Storage):
+        pages = storage.client.get_paginator("list_objects_v2").paginate(Bucket=storage.bucket, Prefix=storage.prefix)
+        keys = [obj["Key"] for page in pages for obj in page.get("Contents", [])]
+        return b"".join(storage.client.get_object(Bucket=storage.bucket, Key=k)["Body"].read() for k in keys)
     return b"".join(p.read_bytes() for p in settings.storage_dir.rglob("*") if p.is_file())
 
 
@@ -223,6 +229,7 @@ def test_new_deployment_gets_ttl_and_old_databases_are_migrated(engine, settings
 
     # A database from before the TTL existed: the column is added, existing labs get no TTL.
     engine.db.conn.execute("ALTER TABLE deployments DROP COLUMN expires_at")
+    Engine.init_home(settings)  # the Studio's start-up (on Postgres the only place the schema is updated)
     with Engine(settings) as e:
         assert all(r["expires_at"] is None for r in e.list())
 

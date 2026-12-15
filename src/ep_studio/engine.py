@@ -22,7 +22,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import tarfile
 import threading
@@ -36,11 +35,11 @@ from typing import TextIO
 
 from . import crypto, ttl
 from .config import Settings
-from .db import LOCAL_USER_ID, Database
+from .db import LOCAL_USER_ID, Database, Row
 from .lab import LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, read_allowed_ips, read_lab_secrets
 from .runner import LineCallback, build_env, run_terraform, terraform_output_json
 from .source import prepare_source
-from .storage import LocalStorage, Storage
+from .storage import Storage, make_storage
 
 PROVIDER = "aws"
 
@@ -121,9 +120,12 @@ class Engine:
         self.settings = settings
         self.user_id = user_id
         self.actor = actor or user_id
-        self.db = Database(settings.db_path)
-        self.db.init_schema()
-        self.storage = storage or LocalStorage(settings.storage_dir)
+        self.db = Database(settings.database)
+        if not self.db.postgres:
+            # SQLite: a file anybody may have just created. Postgres is shared by every worker:
+            # its schema is created once, by init_home at start-up, never by two engines at once.
+            self.db.init_schema()
+        self.storage = storage or make_storage(settings)
         self._master_key: bytes | None = None
 
     # --- setup -------------------------------------------------------------
@@ -134,7 +136,7 @@ class Engine:
         settings.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(settings.home, 0o700)
         created = crypto.init_master_key(settings.master_key_file)
-        db = Database(settings.db_path)
+        db = Database(settings.database)
         try:
             db.init_schema()
             Engine._check_master_key(settings, db)
@@ -257,7 +259,7 @@ class Engine:
             self.db.update_deployment(deployment_id, last_error=str(exc))
             raise
 
-    def aws_credentials_info(self) -> sqlite3.Row | None:
+    def aws_credentials_info(self) -> Row | None:
         """Metadata only (when they were set), never the values."""
         return self.db.get_credentials(self.user_id, PROVIDER)
 
@@ -270,16 +272,16 @@ class Engine:
 
     # --- helpers -----------------------------------------------------------
 
-    def _get(self, deployment_id: str) -> sqlite3.Row:
+    def _get(self, deployment_id: str) -> Row:
         dep = self.db.get_deployment(deployment_id, self.user_id)
         if dep is None:
             raise StudioError(f"deployment {deployment_id} not found")
         return dep
 
-    def _dek(self, dep: sqlite3.Row) -> bytes:
+    def _dek(self, dep: Row) -> bytes:
         return crypto.decrypt(self.master_key, dep["wrapped_dek"], f"dek:{dep['id']}")
 
-    def _blob_prefix(self, dep: sqlite3.Row) -> str:
+    def _blob_prefix(self, dep: Row) -> str:
         return f"{dep['user_id']}/{dep['id']}"
 
     def _workdir(self, deployment_id: str) -> Path:
@@ -288,7 +290,7 @@ class Engine:
     def _project_dir(self, workdir: Path) -> Path:
         return workdir / self.settings.project_subdir
 
-    def _archive_workdir(self, dep: sqlite3.Row, workdir: Path) -> None:
+    def _archive_workdir(self, dep: Row, workdir: Path) -> None:
         """tar.gz the workdir (minus the .terraform provider cache), encrypt it, store it."""
 
         def skip_provider_cache(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -301,18 +303,18 @@ class Engine:
         self.storage.put(key, crypto.encrypt(self._dek(dep), buf.getvalue(), f"workdir:{dep['id']}"))
         self.db.update_deployment(dep["id"], archive_key=key)
 
-    def _read_archive(self, dep: sqlite3.Row) -> tarfile.TarFile:
+    def _read_archive(self, dep: Row) -> tarfile.TarFile:
         if not dep["archive_key"]:
             raise StudioError(f"deployment {dep['id']} has no saved workdir")
         data = crypto.decrypt(self._dek(dep), self.storage.get(dep["archive_key"]), f"workdir:{dep['id']}")
         return tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
 
-    def _restore_workdir(self, dep: sqlite3.Row, workdir: Path) -> None:
+    def _restore_workdir(self, dep: Row, workdir: Path) -> None:
         with self._read_archive(dep) as tar:
             tar.extractall(workdir, filter="data")
 
     @contextmanager
-    def _session(self, dep: sqlite3.Row, action: str) -> Iterator[_Session]:
+    def _session(self, dep: Row, action: str) -> Iterator[_Session]:
         """Lock, run record, log file and the save-the-workdir-no-matter-what guarantee."""
         if not self.db.try_lock(dep["id"], os.getpid()):
             raise StudioError(f"deployment {dep['id']} is busy (another operation is running)")
@@ -336,7 +338,7 @@ class Engine:
         finally:
             self._finish_session(dep, sess)
 
-    def _finish_session(self, dep: sqlite3.Row, sess: _Session) -> None:
+    def _finish_session(self, dep: Row, sess: _Session) -> None:
         updates: dict = {"status": sess.status, "last_error": sess.error, **sess.extra_updates}
 
         # 1. Save (or discard) the workdir.
@@ -432,7 +434,7 @@ class Engine:
         self.db.update_deployment(deployment_id, expires_at=expiry)
         return expiry
 
-    def expired_deployments(self) -> list[sqlite3.Row]:
+    def expired_deployments(self) -> list[Row]:
         return self.db.expired_deployments(self.user_id, ttl.now().isoformat(), REAPABLE_STATUSES)
 
     def reap(self, start_destroy: Callable[[str], object]) -> list[str]:
@@ -469,7 +471,7 @@ class Engine:
 
         start_destroy(user_id, deployment_id) runs the destroy as that user (with their AWS credentials).
         """
-        db = Database(settings.db_path)
+        db = Database(settings.database)
         try:
             owners = db.users_with_expired(ttl.now().isoformat(), REAPABLE_STATUSES)
         finally:
@@ -480,7 +482,7 @@ class Engine:
                 messages += e.reap(lambda dep_id, owner=owner: start_destroy(owner, dep_id))
         return messages
 
-    def _tfvars(self, dep: sqlite3.Row) -> bytes:
+    def _tfvars(self, dep: Row) -> bytes:
         return crypto.decrypt(
             self._dek(dep), self.storage.get(f"{self._blob_prefix(dep)}/terraform.tfvars.enc"), f"tfvars:{dep['id']}"
         )
@@ -644,10 +646,10 @@ class Engine:
 
     # --- read-only views ---------------------------------------------------
 
-    def list(self, include_destroyed: bool = False) -> list[sqlite3.Row]:
+    def list(self, include_destroyed: bool = False) -> list[Row]:
         return self.db.list_deployments(self.user_id, include_destroyed)
 
-    def get(self, deployment_id: str) -> sqlite3.Row:
+    def get(self, deployment_id: str) -> Row:
         return self._get(deployment_id)
 
     def outputs(self, deployment_id: str) -> dict:
@@ -656,7 +658,7 @@ class Engine:
             return {}
         return json.loads(crypto.decrypt(self._dek(dep), dep["outputs"], f"outputs:{deployment_id}"))
 
-    def runs(self, deployment_id: str) -> list[sqlite3.Row]:
+    def runs(self, deployment_id: str) -> list[Row]:
         self._get(deployment_id)
         return self.db.list_runs(deployment_id)
 

@@ -59,10 +59,10 @@ archives), `~/.ep-studio-dev/` (web demo data, `EP_STUDIO_DEMO_HOME`), `.venv/` 
 |---|---|---|
 | **`engine.py`** | The heart of the Studio. `Engine.create_deployment` / `create_lab` register a deployment; `apply` and `destroy` run Terraform; `recover` repairs what a crash left behind; `outputs`, `log`, `kubeconfig`, `lab_secrets` read results back. The module docstring describes the 5-step lifecycle of every operation. | understand or change how a deployment works |
 | `crypto.py` | AES-256-GCM encryption with envelope keys: the master key wraps a per-deployment data key. `init_master_key` / `load_master_key` handle the key file or `EP_STUDIO_MASTER_KEY` (then no file is created, and a different leftover file is refused); `make_key_check` / `key_matches` let the Studio refuse a wrong key at start. | touch anything security-related |
-| `storage.py` | Where encrypted blobs go. `LocalStorage` is a folder; an S3 (Garage) implementation with the same 4 methods (`put`, `get`, `delete`, `exists`) will replace it. | add S3 / Garage |
-| `db.py` | SQLite schema and queries: `users`, `credentials`, `deployments`, `runs`, `sessions` (web logins, hashed), `meta` (the master key check). Every user query is scoped by `user_id`; the few that are not (admin list, owner lookup, reaper, recover) say so. Also the per-deployment lock (`try_lock` / `unlock`). | add a field, move to Postgres |
+| `storage.py` | Where encrypted blobs go: `LocalStorage` (a folder) or `S3Storage` (a bucket on Garage), same 4 methods (`put`, `get`, `delete`, `exists`). `make_storage` picks one from the settings (`EP_STUDIO_S3_*`). | change where blobs go |
+| `db.py` | Schema and queries, on SQLite (a file) or Postgres (`EP_STUDIO_DATABASE_URL`): `Connection` is the only place that knows which, the SQL is written once for both. Tables: `users`, `credentials`, `deployments`, `runs`, `sessions` (web logins, hashed), `meta` (the master key check). Every user query is scoped by `user_id`; the few that are not (admin list, owner lookup, reaper, recover) say so. Also the per-deployment lock (`try_lock` / `unlock`). | add a field or a query |
 | `source.py` | Gets harvester-cloud (`main`) into a workdir: cached git clone + `git archive` of `modules/` and `projects/`. | change what is copied from upstream |
-| `runner.py` | Runs `terraform` as a subprocess with a clean environment (only the user's AWS credentials), streams every line to the log, handles Ctrl-C gracefully. | change how Terraform is invoked |
+| `runner.py` | Runs `terraform` as a subprocess with a clean environment (only the user's AWS credentials; no machine `AWS_*`, no `EP_STUDIO_*` secrets), streams every line to the log, handles Ctrl-C gracefully. | change how Terraform is invoked |
 | `ttl.py` | Time to live of a lab: parsing `24h` / `3d`, expiry and extend arithmetic, "expires in" text. Pure functions, no I/O | change the TTL rules or the UI choices |
 | `lab.py` | The simplified lab used by the UI: the 4 inputs and the allowed IPs (`LabSpec`), their validation, the allowed regions and node counts, tfvars generation and the generated node password (`harvester_password`) and join token. | add or change a UI input |
 | `credentials.py` | Parses AWS credentials pasted from the AWS access portal (env-variables, credentials-file or PowerShell format). | support another credentials format |
@@ -119,13 +119,14 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 
 | File | Covers |
 |---|---|
-| `conftest.py` | Shared fixtures: temporary `EP_STUDIO_HOME` and `EP_STUDIO_DEMO_HOME`, a fake harvester-cloud checkout, a wrapper around `src/ep_studio/fake_terraform.py`, an engine with credentials, `web_settings` for web tests. |
+| `conftest.py` | Shared fixtures: temporary `EP_STUDIO_HOME` and `EP_STUDIO_DEMO_HOME`, a Postgres schema and S3 prefix per test when `scripts/test-backends.sh` runs them, a fake harvester-cloud checkout, a wrapper around `src/ep_studio/fake_terraform.py`, an engine with credentials, `web_settings` for web tests. |
 | `test_crypto.py` | encryption round trip, tamper detection, master key file |
 | `test_engine.py` | the lifecycle: deploy/destroy from the archive, failures and retries, locks, crash recovery, tfvars rules, user isolation, credentials check, TTL and reaper |
 | `test_cli.py` | credentials from env/profile (long session tokens), STS verification, kubeconfig naming, TTL commands |
 | `test_ttl.py` | TTL parsing and expiry arithmetic |
 | `test_web.py` | JSON API: credentials, validation, full lifecycle with the log stream, two labs in parallel |
 | `test_ui.py` | HTML pages and forms, destroy confirmation, retry button, log stream after an action |
+| `test_backends.py` | S3 storage (moto), the backend switch, Terraform never seeing the Studio's secrets |
 | `test_auth.py` | GitHub login (fake GitHub), sessions, users isolated, admin rights, cross-site requests, listen address, the real GitHub client against canned answers |
 
 ## `docs/`
@@ -157,6 +158,7 @@ filled in at install time. How to use them: [kubernetes.md](kubernetes.md).
 
 | File | Role |
 |---|---|
+| `test-backends.sh` | Runs the whole test suite on Postgres and Garage, in throw-away containers (needs Docker); also run by the CI. |
 | `dev-ui.sh` | Shortcut for the web **demo** with the fake GitHub login (alice, bob, carol the admin, mallory refused): `studio web` with `EP_STUDIO_FAKE_GITHUB=1` and any real `EP_STUDIO_GITHUB_*` removed. The demo itself (own data folder, fake terraform, no AWS) is what `studio web` does without GitHub settings. |
 
 ## Where to start, by task
@@ -169,8 +171,8 @@ filled in at install time. How to use them: [kubernetes.md](kubernetes.md).
 | change a page | the template in `templates/`, its route in `ui.py` |
 | add an API endpoint | `web.py` (`create_app`) |
 | add a CLI command | `cli.py` (`cmd_*` + `build_parser`) |
-| support S3 / Garage | `storage.py` (new class with the same 4 methods) |
-| move to Postgres | `db.py` |
+| change the S3 / Garage storage | `storage.py` |
+| change a query (it must work on SQLite and Postgres: `scripts/test-backends.sh`) | `db.py` |
 | change who may log in or what admins can do | `auth.py` (`login_with_code`, `resolve_owner`) |
 | add an API token for scripts | `web.py` (`authenticate` middleware), `auth.py` |
 | run Terraform somewhere else (Kubernetes Jobs) | `runner.py` and `Jobs` in `web.py` |

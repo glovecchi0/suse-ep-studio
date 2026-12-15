@@ -13,7 +13,8 @@ The examples come from real runs (file sizes in bytes, `<prefix>` stands for the
 | `runs/<id>/` | the Terraform workdir | no | **only while Terraform runs** |
 | `live-logs/<id>-<run>.log` | the log of the running operation | no | **only while Terraform runs** |
 
-`storage/local/` is a plain folder today; it will become an S3 bucket (Garage) with the same layout.
+`storage/local/` is the folder used by the CLI and the local web UI; on Kubernetes the same layout lives in
+an S3 bucket on Garage (`EP_STUDIO_S3_*`), under `EP_STUDIO_S3_PREFIX` if set.
 `<id>` is the deployment id (e.g. `hc-cec062e2`), `<run>` is a global run number.
 
 ## Step by step

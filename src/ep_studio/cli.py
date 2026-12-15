@@ -27,7 +27,7 @@ _OPEN_ENGINES: list[Engine] = []
 
 def _engine() -> Engine:
     settings = load_settings()
-    if not settings.db_path.exists():
+    if not settings.database_url and not settings.db_path.exists():
         raise StudioError("Studio not initialised: run 'studio init' first")
     engine = Engine(settings)
     _OPEN_ENGINES.append(engine)

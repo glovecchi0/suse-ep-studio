@@ -17,8 +17,10 @@ LineCallback = Callable[[str], None]
 def build_env(settings: Settings, extra: dict[str, str]) -> dict[str, str]:
     env = dict(os.environ)
     # Drop any AWS identity of the machine: only the user's stored credentials must be used.
+    # Drop the Studio's own settings too: they hold its secrets (master key, GitHub, database, S3),
+    # which Terraform and the lab's scripts must never see.
     for key in list(env):
-        if key.startswith("AWS_"):
+        if key.startswith(("AWS_", "EP_STUDIO_")):
             del env[key]
     settings.plugin_cache_dir.mkdir(parents=True, exist_ok=True)
     env.update(
