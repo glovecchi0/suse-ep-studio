@@ -50,7 +50,9 @@
           {% if client_ip %}<button type="button" class="outline secondary small" data-add-ip="{{ client_ip }}"
                   data-target="lab-allowed-ips">Add my IP ({{ client_ip }})</button>{% endif %}
           <button class="outline small">Update firewall</button><br>
-          <small class="muted">The whole list, replacing the current one; empty: this Studio only. A short Terraform
+          <small class="muted">Enter the public IP you browse from (find it on
+            <a href="https://www.whatismyip.com" target="_blank" rel="noopener">whatismyip.com</a>).
+            The whole list, replacing the current one; empty: this Studio only. A short Terraform
             run changes the lab's firewall and nothing else (about a minute).</small>
         </form>
         <p id="allowed-ips-msg" class="notice-slot"></p>
