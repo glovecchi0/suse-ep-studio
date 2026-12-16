@@ -28,10 +28,17 @@ the two policies below are for.
 
 ## The two policies
 
+Each file has the name its policy gets in AWS:
+
+| File (and policy name in AWS) | Attached to | What it is |
+|---|---|---|
+| `ep-studio-key-policy.json` | the IAM user `ep-studio` | what the key may do |
+| `ep-studio-vmimport-boundary.json` | **nobody** (the Studio puts it on the labs' VM Import roles) | the limit of those roles |
+
 Both files are in [`src/ep_studio/static/`](../src/ep_studio/static/) and can be downloaded from the
 Studio's **Credentials** page.
 
-### The key's policy: [`aws-iam-policy.json`](../src/ep_studio/static/aws-iam-policy.json)
+### The key's policy: [`ep-studio-key-policy.json`](../src/ep_studio/static/ep-studio-key-policy.json)
 
 It allows only what harvester-cloud does for a lab, and what the Studio checks before creating one.
 
@@ -56,7 +63,7 @@ So, with this key:
 - no GPU or other machine types can be started;
 - the key cannot give itself more rights.
 
-### The limit of the VM Import role: [`aws-vmimport-boundary.json`](../src/ep_studio/static/aws-vmimport-boundary.json)
+### The limit of the VM Import role: [`ep-studio-vmimport-boundary.json`](../src/ep_studio/static/ep-studio-vmimport-boundary.json)
 
 For every lab, harvester-cloud creates an IAM role (`<prefix>-vmimport`). AWS VM Import uses it to read
 the openSUSE image from the bucket and turn it into a snapshot. Creating roles is a powerful right: with
@@ -105,12 +112,12 @@ the role is created as harvester-cloud does. The key's policy then refuses to cr
 ## Creating it (AWS console, once per user)
 
 1. **The boundary** (needed only for this IAM user). **IAM → Policies → Create policy → JSON**:
-   - paste [`aws-vmimport-boundary.json`](../src/ep_studio/static/aws-vmimport-boundary.json);
-   - **Next**, name it exactly `ep-studio-vmimport-boundary`, **Create policy**;
+   - paste [`ep-studio-vmimport-boundary.json`](../src/ep_studio/static/ep-studio-vmimport-boundary.json);
+   - **Next**, name the policy like the file, exactly `ep-studio-vmimport-boundary`, **Create policy**;
    - attach it to nobody.
 2. **The key's policy.** **IAM → Policies → Create policy → JSON**:
-   - paste [`aws-iam-policy.json`](../src/ep_studio/static/aws-iam-policy.json);
-   - **Next**, name `ep-studio-key-policy`, **Create policy**.
+   - paste [`ep-studio-key-policy.json`](../src/ep_studio/static/ep-studio-key-policy.json);
+   - **Next**, name the policy like the file, `ep-studio-key-policy`, **Create policy**.
 
    Both must be policies of their own (*managed*, up to 6144 characters). The key's policy cannot be an
    *inline* policy written on the user (**Add permissions → Create inline policy**): inline ones stop at
@@ -142,11 +149,11 @@ the role is created as harvester-cloud does. The key's policy then refuses to cr
 To have AWS check the policies before using them (with your usual SSO profile):
 
 ```bash
-aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://src/ep_studio/static/aws-iam-policy.json
+aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://src/ep_studio/static/ep-studio-key-policy.json
 ```
 
 ```bash
-aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://src/ep_studio/static/aws-vmimport-boundary.json
+aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY --policy-document file://src/ep_studio/static/ep-studio-vmimport-boundary.json
 ```
 
 An empty `findings` list means AWS has nothing to say.

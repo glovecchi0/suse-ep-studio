@@ -88,7 +88,7 @@ def test_an_apply_writes_it_and_explains_a_missing_boundary_policy(engine, tfvar
 def test_the_policies_keep_the_key_minimal():
     """The key's policy: only the Studio's regions, only harvester-cloud's instance types and names, roles only
     with the boundary, never another role; the boundary: only what VM Import needs."""
-    policy = json.loads((STATIC / "aws-iam-policy.json").read_text())
+    policy = json.loads((STATIC / "ep-studio-key-policy.json").read_text())
     by_sid = {st["Sid"]: st for st in policy["Statement"]}
     for st in policy["Statement"]:
         actions = [st["Action"]] if isinstance(st["Action"], str) else st["Action"]
@@ -107,7 +107,7 @@ def test_the_policies_keep_the_key_minimal():
     assert by_sid["NeverBecomeAnotherRole"]["Effect"] == "Deny" and "sts:AssumeRole" in by_sid["NeverBecomeAnotherRole"]["Action"]
     assert len(json.dumps(policy, separators=(",", ":"))) < 6144  # AWS limit for a managed policy
 
-    boundary = json.loads((STATIC / "aws-vmimport-boundary.json").read_text())
+    boundary = json.loads((STATIC / "ep-studio-vmimport-boundary.json").read_text())
     actions = {a for st in boundary["Statement"] for a in st["Action"]}
     assert not any(a.startswith(("iam:", "sts:")) or a.endswith("*") and not a.startswith(("ec2:Describe", "s3:Get")) for a in actions)
     assert {r for st in boundary["Statement"] for r in ([st["Resource"]] if isinstance(st["Resource"], str) else st["Resource"])

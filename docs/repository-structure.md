@@ -140,7 +140,7 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | `container-image.md` | whoever runs the Studio: what is in the container image, where it is published, how to try it locally |
 | `kubernetes.md` | whoever runs the Studio: install on a cluster from `deploy/`, day-to-day commands, limits |
 | `github-login.md` | whoever runs the Studio: GitHub organisation, teams, OAuth App, first login, troubleshooting |
-| `aws-identity.md` | users: a long-lived AWS IAM user for the Studio, with the minimal policy for harvester-cloud labs (the policies themselves are `src/ep_studio/static/aws-iam-policy.json` and `aws-vmimport-boundary.json`, so the Studio can offer them for download) |
+| `aws-identity.md` | users: a long-lived AWS IAM user for the Studio, with the minimal policy for harvester-cloud labs (the policies themselves are `src/ep_studio/static/ep-studio-key-policy.json` and `ep-studio-vmimport-boundary.json`, so the Studio can offer them for download) |
 | `storage-lifecycle.md` | users and contributors: what is saved, when, and how the kubeconfig is handled |
 | `repository-structure.md` | contributors: this page |
 | `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one, the CI |

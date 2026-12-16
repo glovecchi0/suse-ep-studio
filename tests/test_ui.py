@@ -151,9 +151,9 @@ def test_ttl_in_pages(client):
 def test_credentials_page_recommends_a_technical_iam_user(client):
     """Both kinds of key are accepted; the page says which one is saved and why an IAM user is better."""
     page = client.get("/credentials").text
-    assert "technical IAM user" in page and "SSO keys" in page and "/static/aws-iam-policy.json" in page
-    assert "/static/aws-vmimport-boundary.json" in page and "ep-studio-vmimport-boundary" in page
-    assert client.get("/static/aws-vmimport-boundary.json").status_code == 200
+    assert "technical IAM user" in page and "SSO keys" in page and "/static/ep-studio-key-policy.json" in page
+    assert "/static/ep-studio-vmimport-boundary.json" in page and "ep-studio-vmimport-boundary" in page
+    assert client.get("/static/ep-studio-vmimport-boundary.json").status_code == 200
     r = client.post("/credentials", data={"text": PORTAL})
     assert "Temporary keys" in r.text and "strongly recommended" in r.text
     assert client.get("/api/credentials").json()["kind"] == "temporary"
