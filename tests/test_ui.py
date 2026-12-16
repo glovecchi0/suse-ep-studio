@@ -39,7 +39,7 @@ def test_pages_render(client):
 
 def test_credentials_form(client):
     r = client.post("/credentials", data={"text": PORTAL})
-    assert "Saved." in r.text and "configured" in r.text
+    assert "Saved." in r.text and "Key in use for your labs" in r.text
     assert "sec" not in r.text and "tok" not in r.text
     r = client.post("/credentials", data={"text": "hello"})
     assert "No AWS_ACCESS_KEY_ID" in r.text
@@ -108,7 +108,7 @@ def test_credentials_badge_and_expired_credentials(fake_sts, monkeypatch):
         assert r.status_code == 200 and "no credentials" in r.text
         client.post("/credentials", data={"text": PORTAL})
         assert "credentials valid" in client.get("/credentials/badge").text
-        assert "AWS accepts them now" in client.get("/credentials/badge?long=1").text
+        assert "AWS accepts it now" in client.get("/credentials/badge?long=1").text
         assert 'hx-get="/credentials/badge"' in client.get("/instances").text
         dep_id = _create(client)
 
@@ -159,5 +159,6 @@ def test_credentials_page_recommends_a_technical_iam_user(client):
     assert client.get("/api/credentials").json()["kind"] == "temporary"
     r = client.post("/credentials", data={"text": 'export AWS_ACCESS_KEY_ID="AKIAX"\nexport AWS_SECRET_ACCESS_KEY="sec"'})
     assert "IAM user key" in r.text and "Temporary keys" not in r.text
-    assert "IAM user key" in client.get("/credentials").text
+    page = client.get("/credentials").text
+    assert "IAM user key" in page and "Replace it" in page and "one key per user" in page
     assert client.get("/api/credentials").json()["kind"] == "long-lived"

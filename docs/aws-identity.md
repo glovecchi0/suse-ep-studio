@@ -18,6 +18,11 @@ which one is saved:
 - in `studio creds status` (`Kind:`);
 - in `GET /api/credentials` (`"kind": "temporary"` or `"long-lived"`).
 
+The Studio keeps **one key per user**: saving one (in the page, the CLI or the API) replaces the one in use,
+for all your labs from their next operation. The page shows which one is in use (*Key in use for your labs*)
+and who AWS says it is: `…:user/ep-studio` for the IAM user, `…:assumed-role/…` for SSO keys. Exported
+variables in your own shell matter only at the moment you save them with `studio creds set --from-env`.
+
 A key that does not expire, kept on a server, must be able to do as little as possible: that is what
 the two policies below are for.
 
@@ -105,7 +110,7 @@ the role is created as harvester-cloud does. The key's policy then refuses to cr
    - attach it to nobody.
 2. **The key's policy.** **IAM → Policies → Create policy → JSON**:
    - paste [`aws-iam-policy.json`](../src/ep_studio/static/aws-iam-policy.json);
-   - **Next**, name `ep-studio-lab`, **Create policy**.
+   - **Next**, name `ep-studio-key-policy`, **Create policy**.
 
    Both must be policies of their own (*managed*, up to 6144 characters). The key's policy cannot be an
    *inline* policy written on the user (**Add permissions → Create inline policy**): inline ones stop at
@@ -113,7 +118,7 @@ the role is created as harvester-cloud does. The key's policy then refuses to cr
 3. **The user.** **IAM → Users → Create user**:
    - name `ep-studio`;
    - **no** console access;
-   - **Attach policies directly**: `ep-studio-lab`, and only it;
+   - **Attach policies directly**: `ep-studio-key-policy`, and only it;
    - **Create user**.
 
    If the user exists already, use **Add permissions → Attach policies directly** instead.
