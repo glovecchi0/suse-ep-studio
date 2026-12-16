@@ -414,7 +414,9 @@ class KubeJobs:
             messages.append(f"{dep['id']}: Job {holder} is {state} and did not save run {run['id']}: "
                             f"started {new} to save what it left")
 
-        # Jobs that are over and hold no lab: deleted, with their Secret (owned) and their volume.
+        # Jobs that are over and hold no lab: deleted, with their Secret (owned) and their volume. Routine:
+        # logged here, not returned (the caller reports what needed attention).
+        deleted_pvcs: set[str] = set()
         for name, job in jobs.items():
             if name in keep_jobs or job_state(job) == "running":
                 continue
@@ -423,8 +425,10 @@ class KubeJobs:
             pvc = pvc_name(labels.get(LABEL_DEPLOYMENT, ""), int(labels.get(LABEL_RUN, "0")))
             if pvc not in keep_pvcs:
                 self.api.delete_pvc(pvc)
-            messages.append(f"deleted finished Job {name}")
-        # Volumes left without a Job (the Studio stopped while starting one).
+                deleted_pvcs.add(pvc)
+            log.info("jobs: deleted finished Job %s and its volume", name)
+        # Volumes left without a Job (the Studio stopped while starting one). Not the ones being deleted:
+        # Kubernetes takes a few seconds to remove a volume, and lists it meanwhile.
         running_pvcs = {
             pvc_name((j["metadata"].get("labels") or {}).get(LABEL_DEPLOYMENT, ""),
                      int((j["metadata"].get("labels") or {}).get(LABEL_RUN, "0")))
@@ -432,9 +436,12 @@ class KubeJobs:
         }
         for pvc in self.api.list_pvcs(SELECTOR):
             pvc_id = pvc["metadata"]["name"]
-            if pvc_id not in keep_pvcs and pvc_id not in running_pvcs:
-                self.api.delete_pvc(pvc_id)
-                messages.append(f"deleted volume {pvc_id}")
+            if pvc_id in keep_pvcs or pvc_id in running_pvcs or pvc_id in deleted_pvcs:
+                continue
+            if pvc["metadata"].get("deletionTimestamp"):
+                continue
+            self.api.delete_pvc(pvc_id)
+            messages.append(f"deleted volume {pvc_id}, left without a Job")
         return messages
 
     def wait_all(self, timeout: float = 30) -> None:

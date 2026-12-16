@@ -43,6 +43,8 @@ class FakeCluster:
         self.secret_owners: dict[str, str] = {}
         self.threads: list[threading.Thread] = []
         self.refuse_jobs = False
+        self.slow_pvc_deletion = False  # like a real cluster: a deleted volume is listed a while longer
+        self.pvc_deletions: list[str] = []
         self._uid = 0
 
     # --- KubeApi --------------------------------------------------------
@@ -57,6 +59,10 @@ class FakeCluster:
         return [copy.deepcopy(p) for p in self.pvcs.values() if self._matches(p, selector)]
 
     def delete_pvc(self, name):
+        self.pvc_deletions.append(name)
+        if self.slow_pvc_deletion and name in self.pvcs:
+            self.pvcs[name]["metadata"]["deletionTimestamp"] = "2026-12-16T10:00:00Z"
+            return
         if self.pvcs.pop(name, None) is not None:
             shutil.rmtree(self.root / name)
 
@@ -194,7 +200,7 @@ def test_apply_and_destroy_run_in_jobs(studio, jobs, cluster, tfvars):
 
     # The finished Job is cleaned up, with its Secret and its volume.
     assert len(cluster.jobs) == 1 and len(cluster.pvcs) == 1
-    assert any("deleted finished Job" in m for m in jobs.reconcile())
+    assert jobs.reconcile() == []  # routine: logged, not reported
     assert cluster.jobs == {} and cluster.pvcs == {}
     assert set(cluster.secrets) == {kube.DATABASE_SECRET, kube.S3_SECRET}
 
@@ -415,3 +421,21 @@ def test_jobs_run_the_studio_image_by_digest():
     assert kube._image_by_digest("ghcr.io/x/studio:latest", f"docker-pullable://ghcr.io/x/studio@{digest}") == \
         f"ghcr.io/x/studio@{digest}"
     assert kube._image_by_digest("ghcr.io/x/studio:latest", None) == "ghcr.io/x/studio:latest"
+
+
+def test_a_volume_being_deleted_is_deleted_once(studio, jobs, cluster, tfvars, caplog):
+    cluster.slow_pvc_deletion = True
+    dep_id = studio.create_deployment(tfvars("lab1"))
+    jobs.start(dep_id, "apply", studio.user_id)
+    jobs.wait_all()
+    with caplog.at_level("INFO", logger="ep_studio.kube"):
+        assert jobs.reconcile() == []
+        assert jobs.reconcile() == []  # still listed while Kubernetes removes it: left alone
+    assert cluster.pvc_deletions == [kube.pvc_name(dep_id, 1)]
+    assert "deleted finished Job" in caplog.text
+
+
+def test_a_volume_left_without_a_job_is_reported(studio, jobs, cluster):
+    cluster.create_pvc(kube.pvc_manifest(studio.settings, "hc-00000000", 7))
+    assert jobs.reconcile() == ["deleted volume ep-studio-run-hc-00000000-7, left without a Job"]
+    assert cluster.pvcs == {}

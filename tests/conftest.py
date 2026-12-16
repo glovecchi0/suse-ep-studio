@@ -137,5 +137,8 @@ def fake_sts(tmp_path, monkeypatch, settings):
     aws.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("EP_STUDIO_SKIP_CREDS_VERIFY")
+    # With the checks on, creating a lab also asks AWS whether its names are free (awscheck.py): never
+    # from the tests. tests/test_awscheck.py checks that part against moto.
+    monkeypatch.setattr("ep_studio.engine.find_name_clashes", lambda creds, prefix, region: [])
     monkeypatch.delenv("FAKE_AWS_REJECT", raising=False)
     return load_settings()

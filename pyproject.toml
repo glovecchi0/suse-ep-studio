@@ -19,7 +19,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "httpx2>=2",  # HTTP client used by the FastAPI/Starlette TestClient
-    "moto[s3]>=5",  # in-memory S3 for the S3Storage tests
+    "moto[s3,ec2,iam]>=5",  # in-memory AWS: S3Storage and the AWS name check (awscheck.py)
 ]
 
 [project.scripts]

@@ -256,7 +256,12 @@ Keep it outside git (`*.tfvars` is ignored).
 
 - change `harvester_password` and `harvester_first_node_token` from the example values;
 - `ssh_private_key_path` / `ssh_public_key_path` must stay `null` (the key must live in the workdir);
-- `prefix` + `region` must be unique among your live deployments (AWS names would collide);
+- `prefix` + `region` must be unique among your live deployments (AWS names would collide). When a lab is
+  created, the Studio also asks AWS whether the names harvester-cloud gives after the prefix are free:
+  the S3 bucket `opensuse-vhd-<prefix>` (global across all AWS accounts), the IAM role `<prefix>-vmimport`
+  (the whole account), the key pair `<prefix>-key` and the AMI `<prefix>-opensuse-harv-ami` (the region).
+  A taken name stops the creation right away, instead of failing the apply minutes later; this also
+  catches labs of colleagues on the same account, labs made outside the Studio and leftovers;
 - no AWS credentials in the tfvars: they come from `studio creds set`;
 - `public_ip_source_addresses` (optional): who else may reach the lab, see [Lab firewall](#lab-firewall-allowed-ips).
 

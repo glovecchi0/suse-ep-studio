@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-123 passed in 16.20s
+130 passed in 17.86s
 ```
 
 Useful variants:
@@ -242,6 +242,20 @@ of retries, or refuse to create a Job.
 | `test_a_stopping_job_starts_no_terraform` | after SIGTERM no new Terraform starts |
 | `test_the_kubernetes_runner_needs_postgres_and_s3` | the Kubernetes runner refuses to start without Postgres and S3 |
 | `test_jobs_run_the_studio_image_by_digest` | the Jobs use the Studio pod's own image, by digest |
+| `test_a_volume_being_deleted_is_deleted_once` | a volume Kubernetes is still removing is not deleted again; the routine clean-up is logged, not reported |
+| `test_a_volume_left_without_a_job_is_reported` | a volume whose Job never came is deleted, and reported |
+
+### `test_awscheck.py`: is the prefix free in AWS?
+
+AWS is moto, an in-memory AWS: no request leaves the machine.
+
+| Test | Checks that… |
+|---|---|
+| `test_free_prefix` | nothing in AWS: no clash |
+| `test_every_name_harvester_cloud_uses_is_checked` | the bucket, IAM role, key pair and AMI of a prefix are all found; bucket and role from any region, key pair and AMI only in the lab's region; another prefix is not confused with it |
+| `test_a_bucket_of_another_account_is_a_clash` | a bucket name owned by another AWS account (403) blocks too; a check AWS does not allow is skipped |
+| `test_creating_a_lab_refuses_a_taken_prefix` | a taken prefix stops the creation with the names found, and registers nothing; the user's own credentials are used |
+| `test_no_aws_call_without_credentials_checks` | with the checks off (tests, demo) AWS is never called |
 
 ### `test_auth.py`: login and who sees what
 
@@ -290,7 +304,9 @@ credentials) comes from the fixtures in `tests/conftest.py`: a new test usually 
 The AWS credentials check is **off** in every test (`EP_STUDIO_SKIP_CREDS_VERIFY=1`, set by the
 `settings` fixture), so no test ever calls AWS, even on a machine with the `aws` CLI installed. Tests
 about the check use the `fake_sts` fixture: it turns the check on and puts a fake `aws` command first
-in `PATH`, which accepts any credentials unless `FAKE_AWS_REJECT=1` (expired SSO keys).
+in `PATH`, which accepts any credentials unless `FAKE_AWS_REJECT=1` (expired SSO keys). It also
+replaces the check of the prefix's names in AWS (`awscheck.py`) with one that finds them all free: that
+check is tested against moto in `test_awscheck.py`.
 
 ## Continuous integration (GitHub Actions)
 

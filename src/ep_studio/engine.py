@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import crypto, ttl
+from .awscheck import find_name_clashes
 from .config import Settings
 from .db import LOCAL_USER_ID, Database, Row, is_locked
 from .lab import LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, read_allowed_ips, read_lab_secrets
@@ -493,6 +494,14 @@ class Engine:
                 f"deployment {clash['id']} already uses prefix {prefix!r} in region {region!r}: "
                 "AWS resource names would collide, change 'prefix' in the tfvars"
             )
+        if self.settings.verify_credentials and prefix and region:
+            # The names harvester-cloud will give, as AWS sees them (other users, other tools, leftovers).
+            taken = find_name_clashes(self._aws_env(), prefix, region)
+            if taken:
+                raise StudioError(
+                    f"prefix {prefix!r} is already used in AWS: {'; '.join(taken)}. Choose another prefix, or "
+                    "delete these resources first if they are leftovers of an old lab"
+                )
         deployment_id = f"hc-{uuid.uuid4().hex[:8]}"
         wrapped = crypto.encrypt(self.master_key, crypto.generate_key(), f"dek:{deployment_id}")
         self.db.insert_deployment(
