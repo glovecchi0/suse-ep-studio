@@ -1,0 +1,40 @@
+# What the Studio may do in its namespace: run Terraform in Jobs (src/ep_studio/kube.py).
+# - Jobs: create them, follow them, delete the finished ones;
+# - volumes (PVCs): one per run, where Terraform works until its folder is saved;
+# - Secrets: create only (each run's keys, owned by its Job and deleted with it). The Studio cannot read
+#   or delete any Secret through the API: its own come to it as environment variables;
+# - its own pod: read only, to start the Jobs with exactly its own image.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ep-studio
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ep-studio
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ep-studio
+subjects:
+  - kind: ServiceAccount
+    name: ep-studio
+roleRef:
+  kind: Role
+  name: ep-studio
+  apiGroup: rbac.authorization.k8s.io

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
@@ -12,6 +14,26 @@ from typing import TextIO
 from .config import Settings
 
 LineCallback = Callable[[str], None]
+
+# The Terraform processes running now, so a stop of the whole process (a Kubernetes Job's pod receiving
+# SIGTERM) can ask them to stop gracefully, as Ctrl-C does in a terminal.
+_RUNNING: set[subprocess.Popen] = set()
+_RUNNING_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+
+# Exit code reported for a Terraform that was not started because the process is stopping.
+STOPPED_RC = 130
+
+
+def interrupt_terraform() -> None:
+    """Stop: send SIGINT to the running Terraform processes (they stop cleanly and write their state), and
+    start no new one. What Terraform left is then saved as after any failed run."""
+    _STOPPING.set()
+    with _RUNNING_LOCK:
+        procs = list(_RUNNING)
+    for proc in procs:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
 
 
 def build_env(settings: Settings, extra: dict[str, str]) -> dict[str, str]:
@@ -54,6 +76,10 @@ def run_terraform(
     log.flush()
     if on_line:
         on_line(header.rstrip("\n"))
+    if _STOPPING.is_set():
+        log.write("# not started: the Studio's Job is stopping\n")
+        log.flush()
+        return STOPPED_RC
 
     proc = subprocess.Popen(
         [settings.terraform_bin, *args],
@@ -65,6 +91,8 @@ def run_terraform(
         bufsize=1,
     )
     assert proc.stdout is not None
+    with _RUNNING_LOCK:
+        _RUNNING.add(proc)
     try:
         for line in proc.stdout:
             log.write(line)
@@ -76,6 +104,8 @@ def run_terraform(
         proc.wait()
         raise
     finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(proc)
         proc.stdout.close()  # the pipe to Terraform's output, once it has exited
 
 

@@ -82,6 +82,16 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at     TEXT NOT NULL,
     finished_at    TEXT
 );
+
+-- The log of a run while it is going, when Terraform runs in a Kubernetes Job (another pod): the Job
+-- appends pieces of it here, encrypted with the lab's key, and the Studio shows them live. Deleted
+-- when the run ends, once the whole log is stored (encrypted) with the lab's other files.
+CREATE TABLE IF NOT EXISTS log_chunks (
+    run_id  BIGINT NOT NULL REFERENCES runs(id),
+    seq     INTEGER NOT NULL,
+    data    BLOB NOT NULL,
+    PRIMARY KEY (run_id, seq)
+);
 """
 
 # Columns added after the first release, created on existing databases by init_schema: (table, column, type).
@@ -92,6 +102,8 @@ MIGRATIONS = (
     ("users", "login", "TEXT"),
     # Who started a run: the owner, an admin (another user id) or the TTL reaper. NULL on old runs.
     ("runs", "started_by", "TEXT"),
+    # The Kubernetes Job running Terraform on the lab, when the lock is held by one (lock_pid is then NULL).
+    ("deployments", "lock_job", "TEXT"),
 )
 
 # Statuses in which cloud resources may still exist.
@@ -315,20 +327,39 @@ class Database:
         ).fetchall()
 
     def locked_deployments(self) -> list[Row]:
+        """Locked by a process of this machine (CLI, local web UI). Not the ones a Kubernetes Job holds."""
         return self.conn.execute("SELECT * FROM deployments WHERE lock_pid IS NOT NULL").fetchall()
+
+    def job_locked_deployments(self) -> list[Row]:
+        """Locked by a Kubernetes Job (Terraform running, or its pod stopped before the end)."""
+        return self.conn.execute("SELECT * FROM deployments WHERE lock_job IS NOT NULL").fetchall()
 
     # --- locking -----------------------------------------------------------
 
-    def try_lock(self, deployment_id: str, pid: int) -> bool:
-        """Atomically take the lock. Only one Terraform operation per deployment at a time."""
+    def try_lock(self, deployment_id: str, pid: int | None = None, job: str | None = None) -> bool:
+        """Atomically take the lock, for a process (`pid`) or a Kubernetes Job (`job`, its name).
+
+        Only one Terraform operation per deployment at a time.
+        """
         cur = self.conn.execute(
-            "UPDATE deployments SET lock_pid = ?, locked_at = ? WHERE id = ? AND lock_pid IS NULL",
-            (pid, now(), deployment_id),
+            "UPDATE deployments SET lock_pid = ?, lock_job = ?, locked_at = ? "
+            "WHERE id = ? AND lock_pid IS NULL AND lock_job IS NULL",
+            (pid, job, now(), deployment_id),
+        )
+        return cur.rowcount == 1
+
+    def move_lock(self, deployment_id: str, old_job: str, new_job: str) -> bool:
+        """Hand a Job's lock to another Job (the one that saves what the first left behind)."""
+        cur = self.conn.execute(
+            "UPDATE deployments SET lock_job = ?, locked_at = ? WHERE id = ? AND lock_job = ?",
+            (new_job, now(), deployment_id, old_job),
         )
         return cur.rowcount == 1
 
     def unlock(self, deployment_id: str) -> None:
-        self.conn.execute("UPDATE deployments SET lock_pid = NULL, locked_at = NULL WHERE id = ?", (deployment_id,))
+        self.conn.execute(
+            "UPDATE deployments SET lock_pid = NULL, lock_job = NULL, locked_at = NULL WHERE id = ?", (deployment_id,)
+        )
 
     # --- runs --------------------------------------------------------------
 
@@ -354,5 +385,34 @@ class Database:
             (deployment_id,),
         ).fetchall()
 
+    def running_run(self, deployment_id: str) -> Row | None:
+        """The run in progress on a deployment, if any (there is at most one: the lock)."""
+        return self.conn.execute(
+            "SELECT * FROM runs WHERE deployment_id = ? AND status = 'running' ORDER BY id DESC", (deployment_id,)
+        ).fetchone()
+
+    def lock_of(self, deployment_id: str) -> Row | None:
+        return self.conn.execute(
+            "SELECT lock_pid, lock_job FROM deployments WHERE id = ?", (deployment_id,)
+        ).fetchone()
+
     def get_run(self, run_id: int) -> Row | None:
         return self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+
+    # --- live log of a run in a Kubernetes Job ---------------------------------
+
+    def append_log_chunk(self, run_id: int, seq: int, data: bytes) -> None:
+        self.conn.execute("INSERT INTO log_chunks (run_id, seq, data) VALUES (?, ?, ?)", (run_id, seq, data))
+
+    def log_chunks(self, run_id: int, after_seq: int = -1) -> list[Row]:
+        return self.conn.execute(
+            "SELECT seq, data FROM log_chunks WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, after_seq)
+        ).fetchall()
+
+    def delete_log_chunks(self, run_id: int) -> None:
+        self.conn.execute("DELETE FROM log_chunks WHERE run_id = ?", (run_id,))
+
+
+def is_locked(dep: Row) -> bool:
+    """A Terraform operation holds the lab: a process of this machine, or a Kubernetes Job."""
+    return dep["lock_pid"] is not None or dep["lock_job"] is not None

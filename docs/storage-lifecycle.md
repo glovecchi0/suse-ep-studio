@@ -14,7 +14,10 @@ The examples come from real runs (file sizes in bytes, `<prefix>` stands for the
 | `live-logs/<id>-<run>.log` | the log of the running operation | no | **only while Terraform runs** |
 
 `storage/local/` is the folder used by the CLI and the local web UI; on Kubernetes the same layout lives in
-an S3 bucket on Garage (`EP_STUDIO_S3_*`), under `EP_STUDIO_S3_PREFIX` if set.
+an S3 bucket on Garage (`EP_STUDIO_S3_*`), under `EP_STUDIO_S3_PREFIX` if set. There, `runs/` and
+`live-logs/` are in the volume of the run's Kubernetes Job (deleted once the run is saved), and the
+Studio follows the live log through encrypted pieces the Job writes to Postgres (`log_chunks`, deleted
+at the end of the run). See [kubernetes.md](kubernetes.md#terraform-in-jobs).
 `<id>` is the deployment id (e.g. `hc-cec062e2`), `<run>` is a global run number.
 
 ## Step by step
@@ -168,6 +171,9 @@ The future web UI will do exactly the same extraction behind a "Download kubecon
 If the Studio is killed while Terraform runs (power loss, `kill -9`), `runs/<id>/` stays on disk: it
 holds the only copy of the newest state. The next `studio` command (or `studio recover`) archives it
 into storage, deletes the plaintext copy and marks the deployment `interrupted`.
+
+On Kubernetes the same holds for the Job's pod: its volume is kept, and the Job's next pod (or a
+recovery Job started by the Studio) archives what is there and marks the deployment `interrupted`.
 
 ## Large archives
 

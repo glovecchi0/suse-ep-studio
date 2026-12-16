@@ -6,6 +6,7 @@ import argparse
 import configparser
 import getpass
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -257,6 +258,18 @@ def cmd_recover(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_job_run(args: argparse.Namespace) -> int:
+    """Inside a Kubernetes Job's pod (see kube.py): run one apply/destroy started by the Studio."""
+    from . import kube, runner
+
+    # Kubernetes stops a pod with SIGTERM (node drained, deadline): Terraform is asked to stop cleanly,
+    # as with Ctrl-C, and the run ends as a failed one, with its state saved.
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: runner.interrupt_terraform())
+    status = kube.run_in_job(os.environ, args.id, args.run, recover=args.recover)
+    print(f"{args.id} run {args.run}: {status}")
+    return 0
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
     """Web UI login sessions: list them, or log users out (e.g. right after removing someone from the team)."""
     engine = _engine()
@@ -344,6 +357,12 @@ def build_parser() -> argparse.ArgumentParser:
     k.set_defaults(func=cmd_kubeconfig)
 
     sub.add_parser("recover", help="save workdirs left by a crash and release stale locks").set_defaults(func=cmd_recover)
+
+    jr = sub.add_parser("job-run", help=argparse.SUPPRESS)  # started by the Studio in a Kubernetes Job only
+    jr.add_argument("id")
+    jr.add_argument("run", type=int)
+    jr.add_argument("--recover", action="store_true")
+    jr.set_defaults(func=cmd_job_run)
 
     ss = sub.add_parser("sessions", help="list web UI login sessions, or log users out")
     who = ss.add_mutually_exclusive_group()

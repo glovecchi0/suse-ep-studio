@@ -1,8 +1,8 @@
 """HTTP API for the web UI (FastAPI). A thin layer over the Engine, like the CLI.
 
 - Every request builds its own Engine (own DB connection) and closes it.
-- apply/destroy run in background threads: requests return immediately (202)
-  and the UI follows progress through the log stream (Server-Sent Events).
+- apply/destroy run in background threads, or in Kubernetes Jobs (EP_STUDIO_RUNNER=kubernetes, kube.py):
+  requests return immediately (202) and the UI follows progress through the log stream (Server-Sent Events).
 - A background reaper destroys the labs whose TTL has expired (every minute), for every user.
 - Login: with GitHub settings every page and endpoint needs a session (see auth.py). Without them
   the web UI is only a DEMO (config.demo_settings): fake Terraform, no AWS, its own data folder,
@@ -33,6 +33,7 @@ from .auth import (LOCAL_USER, MANAGE, SECRETS, SESSION_COOKIE, VIEW, AccessDeni
                    make_github, resolve_owner, session_user)
 from .config import Settings, demo_settings, load_settings
 from .credentials import parse_credentials_text
+from .db import is_locked
 from .engine import REAPER_ACTOR, Engine, StudioError
 from .lab import MAX_ALLOWED_IPS, NODE_COUNTS, PREFIX_RE, REGIONS, LabError, LabSpec, parse_allowed_ips
 from .source import SourceError
@@ -110,6 +111,19 @@ class Jobs:
         for t in list(self._threads.values()):
             t.join(max(0, deadline - time.monotonic()))
 
+    def reconcile(self) -> list[str]:
+        """Nothing to look after: the threads end with this process (`recover` saves what they left)."""
+        return []
+
+
+def make_jobs(settings: Settings):
+    """Where apply/destroy run: threads of this process, or Kubernetes Jobs (kube.py)."""
+    if settings.runner == "kubernetes":
+        from .kube import KubeJobs
+
+        return KubeJobs(settings)
+    return Jobs(settings)
+
 
 class Reaper:
     """Background thread: every `settings.reaper_interval` seconds, destroy the labs whose TTL has expired.
@@ -117,7 +131,7 @@ class Reaper:
     The destroys run as normal Jobs, so the UI shows them live like a manual destroy.
     """
 
-    def __init__(self, settings: Settings, jobs: Jobs) -> None:
+    def __init__(self, settings: Settings, jobs) -> None:
         self.settings = settings
         self.jobs = jobs
         self._stop = threading.Event()
@@ -137,6 +151,11 @@ class Reaper:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.settings.reaper_interval):
+            try:
+                for message in self.jobs.reconcile():
+                    log.warning("jobs: %s", message)
+            except Exception:  # never let the reaper die
+                log.exception("looking after the Kubernetes Jobs failed")
             try:
                 self.run_once()
             except Exception:  # never let the reaper die
@@ -195,7 +214,7 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     if settings.auth_mode != "github" and not settings.demo:
         raise ValueError("without GitHub login the web UI is a demo only: build its settings with web_settings()")
     github = github or make_github(settings)
-    jobs = Jobs(settings)
+    jobs = make_jobs(settings)
     reaper = Reaper(settings, jobs)
 
     @contextmanager
@@ -231,9 +250,19 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
     async def lifespan(app: FastAPI):
         # Every start: schema migrations and the master key check (a wrong key stops the Studio here).
         Engine.init_home(settings)
-        with engine(LOCAL_USER.id) as e:
-            for msg in e.recover():
-                log.warning("recover: %s", msg)
+        if settings.runner == "kubernetes":
+            # The Jobs went on without the Studio: leave the running ones, look after the others.
+            # A failure here (the API unreachable for a moment) must not keep the UI down: the reaper
+            # tries again every minute.
+            try:
+                for msg in await run_in_threadpool(jobs.reconcile):
+                    log.warning("jobs: %s", msg)
+            except Exception:
+                log.exception("looking after the Kubernetes Jobs failed")
+        else:
+            with engine(LOCAL_USER.id) as e:
+                for msg in e.recover():
+                    log.warning("recover: %s", msg)
         reaper.start()
         yield
         reaper.stop()
@@ -362,7 +391,7 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
         user = current_user(request)
         with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
-            if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
+            if dep["status"] in ("destroyed", "destroying", "applying") or is_locked(dep):
                 raise HTTPException(409, f"cannot apply: deployment is {dep['status']}")
             e.require_valid_aws_credentials()
         jobs.start(dep_id, "apply", e.user_id, user.id)
@@ -373,7 +402,7 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
         user = current_user(request)
         with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
-            if dep["status"] in ("destroyed", "destroying", "applying") or dep["lock_pid"]:
+            if dep["status"] in ("destroyed", "destroying", "applying") or is_locked(dep):
                 raise HTTPException(409, f"cannot destroy: deployment is {dep['status']}")
             if dep["archive_key"]:  # never-applied deployments need no AWS call
                 e.require_valid_aws_credentials()
@@ -455,12 +484,14 @@ def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
                 after: int | None = None) -> Iterator[str]:
     """Server-Sent Events: one `data:` per log line, then `event: end` with the final status.
 
-    While the run is in progress the plaintext live log is tailed; once it is
-    finished the rest comes from the encrypted stored log (same bytes).
+    While the run is in progress the plaintext live log is tailed (in a Kubernetes Job: the encrypted
+    pieces it sends to the database); once it is finished the rest comes from the encrypted stored log
+    (same bytes).
     """
     engine = Engine(settings, owner)
     try:
         offset = 0
+        last_seq = -1
         pending = b""
         waited = 0.0
         last_ping = time.monotonic()
@@ -481,10 +512,16 @@ def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
 
             live = settings.live_logs_dir / f"{dep_id}-{run_id}.log"
             if run["status"] == "running":
+                chunk = b""
                 if live.exists():
                     with live.open("rb") as fh:
                         fh.seek(offset)
                         chunk = fh.read()
+                else:
+                    for seq, piece in engine.live_log_chunks(dep_id, run_id, last_seq):
+                        chunk += piece
+                        last_seq = seq
+                if chunk:
                     offset += len(chunk)
                     pending += chunk
                     *lines, pending = pending.split(b"\n")
@@ -539,6 +576,7 @@ def serve(host: str = "127.0.0.1", port: int = 8080) -> None:
     try:
         settings = load_settings()
         settings.check_auth()
+        settings.check_runner()
         warning = check_listen_address(settings, host)
         settings = web_settings(settings)
     except ValueError as exc:

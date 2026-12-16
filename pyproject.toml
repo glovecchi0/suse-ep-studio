@@ -12,6 +12,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "psycopg[binary]>=3.2",  # Postgres, when EP_STUDIO_DATABASE_URL is set (Kubernetes)
     "boto3>=1.35",  # S3 (Garage), when EP_STUDIO_S3_ENDPOINT is set (Kubernetes)
+    "kubernetes>=31",  # the Kubernetes API, to run Terraform in Jobs (EP_STUDIO_RUNNER=kubernetes)
 ]
 
 [project.optional-dependencies]

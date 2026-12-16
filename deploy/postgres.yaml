@@ -18,6 +18,12 @@ spec:
   # No storageClass: the cluster's default. Postgres keeps its own copy on each instance.
   storage:
     size: 5Gi
+  # Longhorn: the volumes join the snapshot group of deploy/longhorn (labels ignored elsewhere). The
+  # operator puts these labels on everything it creates for this cluster, its volumes included.
+  inheritedMetadata:
+    labels:
+      recurring-job.longhorn.io/source: enabled
+      recurring-job-group.longhorn.io/ep-studio: enabled
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname

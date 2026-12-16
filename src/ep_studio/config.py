@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -54,6 +55,16 @@ class Settings:
     s3_access_key_id: str | None = None
     s3_secret_access_key: str | None = None
     s3_prefix: str = ""  # keys are stored under this prefix ("" = the bucket root)
+    # --- where Terraform runs. "local": in the Studio's own process (CLI, local web UI, demo).
+    # "kubernetes": every apply/destroy in a Kubernetes Job of its own (EP_STUDIO_RUNNER=kubernetes), so the
+    # Studio can restart while labs are being created or destroyed. Needs Postgres and S3: the Jobs are
+    # other pods (kube.py).
+    runner: str = "local"
+    namespace: str | None = None  # the Studio's namespace, where the Jobs go (default: the pod's own)
+    job_image: str | None = None  # default: the Studio pod's own image, by digest
+    # The volume each Job works on (Terraform's folder, until it is saved). Default StorageClass if unset.
+    job_storage_class: str | None = None
+    job_volume_size: str = "5Gi"
     # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
     fake_github: bool = False
     # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
@@ -73,6 +84,17 @@ class Settings:
     def database(self) -> Path | str:
         """What Database() opens: the Postgres URL if set, else the SQLite file."""
         return self.database_url or self.db_path
+
+    def check_runner(self) -> None:
+        """Refuse a Kubernetes runner the Jobs could not work with."""
+        if self.runner not in ("local", "kubernetes"):
+            raise ValueError(f"EP_STUDIO_RUNNER must be 'local' or 'kubernetes', not {self.runner!r}")
+        if self.runner == "kubernetes":
+            missing = [name for name, value in (("EP_STUDIO_DATABASE_URL", self.database_url),
+                                                ("EP_STUDIO_S3_ENDPOINT", self.s3_endpoint)) if not value]
+            if missing:
+                raise ValueError(f"EP_STUDIO_RUNNER=kubernetes needs {', '.join(missing)} too: the Jobs are "
+                                 "other pods, they reach the data through Postgres and S3")
 
     def check_auth(self) -> None:
         """Refuse half-configured login settings: a typo must not silently open the UI to everybody."""
@@ -95,7 +117,7 @@ class Settings:
 
     @property
     def storage_dir(self) -> Path:
-        # Encrypted blobs (workdir archives, logs). Will be replaced by S3 later.
+        # Encrypted blobs (workdir archives, logs), when no S3 bucket is configured.
         return self.home / "storage"
 
     @property
@@ -139,31 +161,38 @@ def demo_settings(settings: Settings) -> Settings:
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_TERRAFORM}" "$@"\n')
     wrapper.chmod(0o755)
     return replace(settings, home=home, terraform_bin=str(wrapper), verify_credentials=False, demo=True,
-                   egress_ip=settings.egress_ip or "192.0.2.1", database_url=None, s3_endpoint=None)
+                   egress_ip=settings.egress_ip or "192.0.2.1", database_url=None, s3_endpoint=None,
+                   runner="local")
 
 
-def load_settings() -> Settings:
-    """Build Settings from EP_STUDIO_* environment variables."""
-    home = Path(os.environ.get("EP_STUDIO_HOME", Path.home() / ".ep-studio")).expanduser()
+def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
+    """Build Settings from EP_STUDIO_* environment variables (of this process, or `environ`)."""
+    env = os.environ if environ is None else environ
+    home = Path(env.get("EP_STUDIO_HOME", Path.home() / ".ep-studio")).expanduser()
     return Settings(
         home=home,
-        terraform_bin=os.environ.get("EP_STUDIO_TERRAFORM_BIN", "terraform"),
-        source=os.environ.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
-        verify_credentials=not os.environ.get("EP_STUDIO_SKIP_CREDS_VERIFY"),
-        reaper_interval=int(os.environ.get("EP_STUDIO_REAPER_INTERVAL", "60")),
-        github_client_id=os.environ.get("EP_STUDIO_GITHUB_CLIENT_ID") or None,
-        github_client_secret=os.environ.get("EP_STUDIO_GITHUB_CLIENT_SECRET") or None,
-        github_org=os.environ.get("EP_STUDIO_GITHUB_ORG") or None,
-        github_team=os.environ.get("EP_STUDIO_GITHUB_TEAM") or "studio-users",
-        github_admin_team=os.environ.get("EP_STUDIO_GITHUB_ADMIN_TEAM") or "studio-admins",
-        egress_ip=os.environ.get("EP_STUDIO_EGRESS_IP") or None,
-        public_url=(os.environ.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
-        fake_github=os.environ.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
-        database_url=os.environ.get("EP_STUDIO_DATABASE_URL") or None,
-        s3_endpoint=os.environ.get("EP_STUDIO_S3_ENDPOINT") or None,
-        s3_bucket=os.environ.get("EP_STUDIO_S3_BUCKET") or None,
-        s3_region=os.environ.get("EP_STUDIO_S3_REGION") or "garage",
-        s3_access_key_id=os.environ.get("EP_STUDIO_S3_ACCESS_KEY_ID") or None,
-        s3_secret_access_key=os.environ.get("EP_STUDIO_S3_SECRET_ACCESS_KEY") or None,
-        s3_prefix=os.environ.get("EP_STUDIO_S3_PREFIX") or "",
+        terraform_bin=env.get("EP_STUDIO_TERRAFORM_BIN", "terraform"),
+        source=env.get("EP_STUDIO_SOURCE", DEFAULT_SOURCE),
+        verify_credentials=not env.get("EP_STUDIO_SKIP_CREDS_VERIFY"),
+        reaper_interval=int(env.get("EP_STUDIO_REAPER_INTERVAL", "60")),
+        github_client_id=env.get("EP_STUDIO_GITHUB_CLIENT_ID") or None,
+        github_client_secret=env.get("EP_STUDIO_GITHUB_CLIENT_SECRET") or None,
+        github_org=env.get("EP_STUDIO_GITHUB_ORG") or None,
+        github_team=env.get("EP_STUDIO_GITHUB_TEAM") or "studio-users",
+        github_admin_team=env.get("EP_STUDIO_GITHUB_ADMIN_TEAM") or "studio-admins",
+        egress_ip=env.get("EP_STUDIO_EGRESS_IP") or None,
+        public_url=(env.get("EP_STUDIO_PUBLIC_URL") or "").rstrip("/") or None,
+        fake_github=env.get("EP_STUDIO_FAKE_GITHUB", "") not in ("", "0"),
+        database_url=env.get("EP_STUDIO_DATABASE_URL") or None,
+        s3_endpoint=env.get("EP_STUDIO_S3_ENDPOINT") or None,
+        s3_bucket=env.get("EP_STUDIO_S3_BUCKET") or None,
+        s3_region=env.get("EP_STUDIO_S3_REGION") or "garage",
+        s3_access_key_id=env.get("EP_STUDIO_S3_ACCESS_KEY_ID") or None,
+        s3_secret_access_key=env.get("EP_STUDIO_S3_SECRET_ACCESS_KEY") or None,
+        s3_prefix=env.get("EP_STUDIO_S3_PREFIX") or "",
+        runner=env.get("EP_STUDIO_RUNNER") or "local",
+        namespace=env.get("EP_STUDIO_NAMESPACE") or None,
+        job_image=env.get("EP_STUDIO_JOB_IMAGE") or None,
+        job_storage_class=env.get("EP_STUDIO_JOB_STORAGE_CLASS") or None,
+        job_volume_size=env.get("EP_STUDIO_JOB_VOLUME_SIZE") or "5Gi",
     )

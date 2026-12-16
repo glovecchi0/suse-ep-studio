@@ -1,6 +1,7 @@
-# One Studio. Exactly one: the TTL reaper and the running Terraform jobs must not run twice, and
-# Terraform's working folders are on a ReadWriteOnce volume. Recreate = the old pod stops before the
-# new one starts. Its data is in Postgres (deploy/postgres.yaml) and Garage (deploy/garage/).
+# One Studio. Exactly one: the TTL reaper must not run twice. Recreate = the old pod stops before the
+# new one starts. Its data is in Postgres (deploy/postgres.yaml) and Garage (deploy/garage/); Terraform
+# runs in a Kubernetes Job per apply/destroy (deploy/rbac.yaml), which goes on while the Studio restarts.
+# The pod itself keeps nothing.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,7 +18,8 @@ spec:
       labels:
         app.kubernetes.io/component: web
     spec:
-      automountServiceAccountToken: false # the Studio does not talk to Kubernetes
+      # The Studio talks to Kubernetes to start its Jobs, with only the rights of deploy/rbac.yaml.
+      serviceAccountName: ep-studio
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -25,8 +27,6 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      # A restart in the middle of an apply leaves that lab "failed": give running Terraform time.
-      terminationGracePeriodSeconds: 60
       containers:
         - name: studio
           image: ghcr.io/glovecchi0/suse-ep-studio
@@ -36,10 +36,12 @@ spec:
             - name: http
               containerPort: 8080
           env:
-            # A folder of its own on the volume: the volume's root belongs to root, and the Studio
-            # wants to set its home to 0700 (only its own user may read the master key).
+            # A folder of its own in /data: the Studio wants its home at 0700. Nothing in it outlives the pod.
             - name: EP_STUDIO_HOME
               value: /data/studio
+            # Every apply/destroy in a Kubernetes Job of its own, with the Studio's own image.
+            - name: EP_STUDIO_RUNNER
+              value: kubernetes
             # The master key, kept outside the data volume: created by deploy/master-key.sh, which also
             # keeps a copy in AWS Secrets Manager. Missing Secret = the pod does not start (never a new
             # key by accident); a wrong key = the Studio refuses to start.
@@ -96,8 +98,8 @@ spec:
               mountPath: /tmp
       volumes:
         - name: data
-          persistentVolumeClaim:
-            claimName: ep-studio-data
+          emptyDir:
+            sizeLimit: 1Gi
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi

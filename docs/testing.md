@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-109 passed in 14.49s
+123 passed in 16.20s
 ```
 
 Useful variants:
@@ -218,6 +218,30 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_terraform_never_sees_the_studio_settings` | Terraform gets no `EP_STUDIO_*` variable (master key, GitHub, database, S3 secrets) and no machine `AWS_*`, only the user's credentials |
 | `test_demo_always_uses_its_own_sqlite_and_folder` | the demo ignores the Postgres and S3 settings |
 | `test_the_suite_runs_on_the_backends_asked_for` | with `scripts/test-backends.sh` the engine really uses Postgres and S3, not a silent SQLite fallback |
+
+### `test_kube.py`: Terraform in Kubernetes Jobs
+
+A fake cluster (`FakeCluster`) runs each Job's pod in a thread: the real `studio job-run` code, with
+only the environment the Job's manifest gives it (its Secret included) and a folder for its volume. It
+can lose a pod (`PodKilled`: the pod dies on the spot, no clean-up of the Studio's code runs), run out
+of retries, or refuse to create a Job.
+
+| Test | Checks that… |
+|---|---|
+| `test_apply_and_destroy_run_in_jobs` | apply and destroy work end to end in Jobs; the live log pieces are gone once the log is stored; finished Jobs are deleted with their Secret and volume |
+| `test_the_job_never_gets_the_master_key` | neither the Job nor its Secret carries the master key, only the lab's own key and its owner's AWS credentials; with those keys the Job can read its lab and no other; no Kubernetes token in the pod; started only once its Secret exists |
+| `test_the_studio_shows_the_live_log_of_a_job` | the Job's log reaches the database encrypted, and the Studio shows it live (API and log stream) |
+| `test_a_studio_restart_leaves_running_jobs_alone` | the Studio starting again touches no running Job; the Job finishes on its own |
+| `test_a_lost_pod_loses_no_state` | **the core promise on Kubernetes**: a pod killed after Terraform ran, before saving; the next pod saves the folder, runs Terraform no second time, the lab is `interrupted` and can then be destroyed with the saved state |
+| `test_a_job_out_of_retries_is_recovered_by_the_studio` | a Job that failed with the lab still locked gets a recovery Job from the Studio, on the same volume; then everything is cleaned up |
+| `test_a_lost_pod_after_a_finished_destroy` | a pod lost after a finished destroy: the lab ends `destroyed`, not stuck |
+| `test_a_job_that_cannot_be_created_releases_the_lab` | if Kubernetes refuses the Job, the lab is released with its previous status and the reason, and no volume is left |
+| `test_a_job_that_never_started_is_cleaned_up` | a lab locked for a Job that never appeared (the Studio stopped at that moment) is released after the start timeout |
+| `test_destroying_a_never_applied_lab_needs_no_job` | nothing to destroy, no Job |
+| `test_a_busy_lab_gets_no_second_job` | one Job per lab at a time |
+| `test_a_stopping_job_starts_no_terraform` | after SIGTERM no new Terraform starts |
+| `test_the_kubernetes_runner_needs_postgres_and_s3` | the Kubernetes runner refuses to start without Postgres and S3 |
+| `test_jobs_run_the_studio_image_by_digest` | the Jobs use the Studio pod's own image, by digest |
 
 ### `test_auth.py`: login and who sees what
 

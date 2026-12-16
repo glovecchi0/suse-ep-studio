@@ -11,7 +11,7 @@ labels:
     includeSelectors: true
 resources:
   - namespace.yaml
-  - pvc.yaml
+  - rbac.yaml
   - postgres.yaml # needs the CloudNativePG operator (docs/kubernetes.md)
   - garage
   - deployment.yaml

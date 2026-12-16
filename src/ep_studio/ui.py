@@ -32,6 +32,7 @@ from .auth import (MANAGE, SECRETS, SESSION_COOKIE, SESSION_HOURS, STATE_COOKIE,
                    safe_next, session_user, start_session)
 from .config import Settings
 from .credentials import parse_credentials_text
+from .db import is_locked
 from .engine import Engine, StudioError
 from .lab import MAX_ALLOWED_IPS, NODE_COUNTS, REGIONS, LabError, LabSpec, parse_allowed_ips
 
@@ -325,7 +326,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
             dep = e.get(dep_id)
             if action == "destroy" and request.headers.get("HX-Prompt", "").strip() != dep_id:
                 return Response("Confirmation did not match the deployment id: nothing was done.", status_code=422)
-            if dep["status"] in RUNNING or dep["lock_pid"] or dep["status"] == "destroyed":
+            if dep["status"] in RUNNING or is_locked(dep) or dep["status"] == "destroyed":
                 return Response(f"Cannot {action}: deployment is {dep['status']}.", status_code=409)
             after = last_run_id(e, dep_id)
             if action == "apply" or dep["archive_key"]:  # a never-applied destroy needs no AWS call

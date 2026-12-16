@@ -12,6 +12,10 @@ Lifecycle of one Terraform operation (apply or destroy):
    the plaintext workdir. If saving fails the workdir is kept for `recover`.
    Exception: after a successful destroy the archive is deleted instead.
 5. Encrypt and store the log, update status, release the lock.
+
+With the Kubernetes runner (EP_STUDIO_RUNNER=kubernetes, see kube.py) the Studio only does step 1 and
+starts a Job: the Job's pod does steps 2-5 (run_job), in a folder on a volume of its own. It never gets
+the master key: only the key of its one lab and the AWS credentials of the lab's owner (JobKeys).
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import time
 import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
@@ -35,7 +40,7 @@ from typing import TextIO
 
 from . import crypto, ttl
 from .config import Settings
-from .db import LOCAL_USER_ID, Database, Row
+from .db import LOCAL_USER_ID, Database, Row, is_locked
 from .lab import LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, read_allowed_ips, read_lab_secrets
 from .runner import LineCallback, build_env, run_terraform, terraform_output_json
 from .source import prepare_source
@@ -57,9 +62,79 @@ ALLOWED_IPS_FILE = "ep-studio.auto.tfvars"
 # Serialises workdir preparation + `terraform init` across threads (web UI jobs).
 _PREPARE_LOCK = threading.Lock()
 
+# Left by a Job's pod in its volume when it starts: a second pod of the same Job (Kubernetes starts one
+# when the first is lost) finds it and only saves what the first left, it never runs Terraform again.
+JOB_STARTED_MARKER = "job-started"
+
+JOB_LOST_ERROR = ("the Kubernetes Job running Terraform stopped before the end (its pod or node was lost, or it "
+                  "was stopped); what it left was saved: run the operation again")
+
 
 class StudioError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class JobKeys:
+    """What a Kubernetes Job gets instead of the master key: its one lab's key and its owner's AWS credentials."""
+
+    deployment_id: str
+    dek: bytes
+    aws_env: dict[str, str]
+
+
+def log_chunk_context(deployment_id: str, run_id: int, seq: int) -> str:
+    return f"logchunk:{deployment_id}:{run_id}:{seq}"
+
+
+class _ChunkedLog:
+    """The log of a run in a Job: a file in the Job's volume, also sent to the database in encrypted pieces
+    about every second, so the Studio (another pod) can show it live."""
+
+    INTERVAL = 1.0
+
+    def __init__(self, path: Path, db: Database, dek: bytes, deployment_id: str, run_id: int) -> None:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self._fh = os.fdopen(fd, "w", encoding="utf-8")
+        self._db, self._dek, self._dep, self._run = db, dek, deployment_id, run_id
+        self._pending: list[str] = []
+        self._seq = 0
+        self._last = time.monotonic()
+
+    def write(self, text: str) -> int:
+        self._fh.write(text)
+        self._pending.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        self._fh.flush()
+        if time.monotonic() - self._last >= self.INTERVAL:
+            self.push()
+
+    def push(self) -> None:
+        self._last = time.monotonic()
+        if not self._pending:
+            return
+        data = "".join(self._pending).encode()
+        try:
+            blob = crypto.encrypt(self._dek, data, log_chunk_context(self._dep, self._run, self._seq))
+            self._db.append_log_chunk(self._run, self._seq, blob)
+        except Exception:  # the live view lags behind; the log file (stored at the end) is complete
+            return
+        self._pending.clear()
+        self._seq += 1
+
+    def close(self) -> None:
+        try:
+            self.push()
+        finally:
+            self._fh.close()
+
+    def __enter__(self) -> _ChunkedLog:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
 
 @dataclass
@@ -110,16 +185,19 @@ def _write_private(path: Path, data: bytes) -> None:
 class Engine:
     def __init__(
         self, settings: Settings, user_id: str = LOCAL_USER_ID, storage: Storage | None = None,
-        actor: str | None = None,
+        actor: str | None = None, job_keys: JobKeys | None = None,
     ) -> None:
         """An engine works on the deployments and credentials of `user_id`, and nobody else's.
 
         `actor` is who asks for the operations, recorded on each run: the owner (default), an admin
         acting on another user's lab from the web UI, or the TTL reaper.
+
+        `job_keys`: in a Kubernetes Job, the only keys it has (no master key): it can work on that one lab.
         """
         self.settings = settings
         self.user_id = user_id
         self.actor = actor or user_id
+        self.job_keys = job_keys
         self.db = Database(settings.database)
         if not self.db.postgres:
             # SQLite: a file anybody may have just created. Postgres is shared by every worker:
@@ -163,6 +241,8 @@ class Engine:
 
     @property
     def master_key(self) -> bytes:
+        if self.job_keys is not None:
+            raise StudioError("a Kubernetes Job has no master key: it works on its own lab only")
         if self._master_key is None:
             self._master_key = crypto.load_master_key(self.settings.master_key_file)
         return self._master_key
@@ -264,6 +344,8 @@ class Engine:
         return self.db.get_credentials(self.user_id, PROVIDER)
 
     def _aws_env(self) -> dict[str, str]:
+        if self.job_keys is not None:
+            return dict(self.job_keys.aws_env)
         row = self.db.get_credentials(self.user_id, PROVIDER)
         if row is None:
             raise StudioError("no AWS credentials configured: run 'studio creds set'")
@@ -279,6 +361,10 @@ class Engine:
         return dep
 
     def _dek(self, dep: Row) -> bytes:
+        if self.job_keys is not None:
+            if dep["id"] != self.job_keys.deployment_id:
+                raise StudioError(f"this Job works on {self.job_keys.deployment_id}, not on {dep['id']}")
+            return self.job_keys.dek
         return crypto.decrypt(self.master_key, dep["wrapped_dek"], f"dek:{dep['id']}")
 
     def _blob_prefix(self, dep: Row) -> str:
@@ -338,12 +424,14 @@ class Engine:
         finally:
             self._finish_session(dep, sess)
 
-    def _finish_session(self, dep: Row, sess: _Session) -> None:
+    def _finish_session(self, dep: Row, sess: _Session, in_job: bool = False) -> None:
         updates: dict = {"status": sess.status, "last_error": sess.error, **sess.extra_updates}
 
         # 1. Save (or discard) the workdir.
         if sess.workdir.exists():
             if sess.discard_workdir:
+                # Recorded first: a Job's pod lost from here on is known to have finished the destroy.
+                self.db.update_deployment(dep["id"], archive_key=None)
                 if dep["archive_key"]:
                     self.storage.delete(dep["archive_key"])
                 self.storage.delete(f"{self._blob_prefix(dep)}/terraform.tfvars.enc")
@@ -354,22 +442,33 @@ class Engine:
                     self._archive_workdir(dep, sess.workdir)
                     shutil.rmtree(sess.workdir)
                 except Exception as exc:  # keep the plaintext workdir: it is the only copy of the state
+                    if in_job:
+                        # The lab stays locked and the folder stays in the Job's volume: the Job's next pod,
+                        # or the one the Studio starts (kube.py), saves it.
+                        raise
                     updates["status"] = "interrupted"
                     updates["last_error"] = f"could not save workdir ({exc}); kept at {sess.workdir}, run 'studio recover'"
 
         # 2. Encrypt and store the log.
-        log_key = None
-        if sess.log_path.exists():
-            log_key = f"{self._blob_prefix(dep)}/logs/{sess.run_id}.log.enc"
-            data = sess.log_path.read_bytes()
-            self.storage.put(log_key, crypto.encrypt(self._dek(dep), data, f"log:{dep['id']}:{sess.run_id}"))
-            sess.log_path.unlink()
+        log_key = self._store_log(dep, sess.run_id, sess.log_path)
+        if in_job:
+            self.db.delete_log_chunks(sess.run_id)
 
         # 3. Record the result and release the lock.
         succeeded = sess.error is None and updates["status"] in ("active", "destroyed")
         self.db.finish_run(sess.run_id, "succeeded" if succeeded else "failed", log_key)
         self.db.update_deployment(dep["id"], **updates)
         self.db.unlock(dep["id"])
+
+    def _store_log(self, dep: Row, run_id: int, log_path: Path, extra: str = "") -> str | None:
+        """Encrypt and store the log file of a run (plus `extra`), delete the plaintext. Returns its key."""
+        if not log_path.exists() and not extra:
+            return None
+        data = (log_path.read_bytes() if log_path.exists() else b"") + extra.encode()
+        log_key = f"{self._blob_prefix(dep)}/logs/{run_id}.log.enc"
+        self.storage.put(log_key, crypto.encrypt(self._dek(dep), data, f"log:{dep['id']}:{run_id}"))
+        log_path.unlink(missing_ok=True)
+        return log_key
 
     # --- public operations -------------------------------------------------
 
@@ -446,7 +545,7 @@ class Engine:
         the reason is recorded on each lab and the destroy runs on a later call, after
         fresh credentials are saved.
         """
-        rows = [r for r in self.expired_deployments() if r["lock_pid"] is None]
+        rows = [r for r in self.expired_deployments() if not is_locked(r)]
         messages: list[str] = []
         if any(r["archive_key"] for r in rows):  # never-applied labs need no AWS call
             state, message = self.check_aws_credentials()
@@ -537,51 +636,60 @@ class Engine:
         except LabError:
             return ()
 
+    @staticmethod
+    def _check_can_run(dep: Row, action: str) -> None:
+        if action == "apply" and dep["status"] in ("destroyed", "destroying"):
+            raise StudioError(f"deployment {dep['id']} is {dep['status']}")
+        if action == "destroy" and dep["status"] == "destroyed":
+            raise StudioError(f"deployment {dep['id']} is already destroyed")
+
     def apply(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
         """terraform init + apply. Works for a new deployment and to retry a failed one. Returns the final status."""
         dep = self._get(deployment_id)
-        if dep["status"] in ("destroyed", "destroying"):
-            raise StudioError(f"deployment {deployment_id} is {dep['status']}")
+        self._check_can_run(dep, "apply")
         self._preflight(deployment_id)
         env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "apply") as sess:
-            self.db.update_deployment(deployment_id, status="applying", last_error=None)
-            assert sess.log is not None
-            # Shared git clone and provider cache are not safe for concurrent use:
-            # prepare + init one deployment at a time, the long apply runs in parallel.
-            with _PREPARE_LOCK:
-                if dep["archive_key"]:
-                    self._restore_workdir(dep, sess.workdir)
-                else:
-                    commit = prepare_source(self.settings, sess.workdir)
-                    self.db.update_deployment(deployment_id, source_commit=commit)
+            return self._apply(dep, sess, env, on_line)
 
-                project = self._project_dir(sess.workdir)
-                if not project.is_dir():
-                    raise StudioError(f"{self.settings.project_subdir} not found in the source")
-                tfvars = self._tfvars(dep)
-                _write_private(project / "terraform.tfvars", tfvars)
-                self._write_allowed_ips(project, tfvars.decode(), sess.log)
-                rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
-            if rc == 0:
-                rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
-            if rc != 0:
-                sess.error = f"terraform exited with code {rc}"
-                return "failed"
+    def _apply(self, dep: Row, sess: _Session, env: dict[str, str], on_line: LineCallback | None) -> str:
+        deployment_id = dep["id"]
+        self.db.update_deployment(deployment_id, status="applying", last_error=None)
+        assert sess.log is not None
+        # Shared git clone and provider cache are not safe for concurrent use:
+        # prepare + init one deployment at a time, the long apply runs in parallel.
+        with _PREPARE_LOCK:
+            if dep["archive_key"]:
+                self._restore_workdir(dep, sess.workdir)
+            else:
+                commit = prepare_source(self.settings, sess.workdir)
+                self.db.update_deployment(deployment_id, source_commit=commit)
 
-            outputs = terraform_output_json(self.settings, project, env)
-            sess.extra_updates["outputs"] = crypto.encrypt(
-                self._dek(dep), json.dumps(outputs).encode(), f"outputs:{deployment_id}"
-            )
-            sess.status = "active"
-            return "active"
+            project = self._project_dir(sess.workdir)
+            if not project.is_dir():
+                raise StudioError(f"{self.settings.project_subdir} not found in the source")
+            tfvars = self._tfvars(dep)
+            _write_private(project / "terraform.tfvars", tfvars)
+            self._write_allowed_ips(project, tfvars.decode(), sess.log)
+            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+        if rc == 0:
+            rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
+        if rc != 0:
+            sess.error = f"terraform exited with code {rc}"
+            return "failed"
+
+        outputs = terraform_output_json(self.settings, project, env)
+        sess.extra_updates["outputs"] = crypto.encrypt(
+            self._dek(dep), json.dumps(outputs).encode(), f"outputs:{deployment_id}"
+        )
+        sess.status = "active"
+        return "active"
 
     def destroy(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
         """terraform destroy using the saved workdir. On success the archive is deleted. Returns the final status."""
         dep = self._get(deployment_id)
-        if dep["status"] == "destroyed":
-            raise StudioError(f"deployment {deployment_id} is already destroyed")
+        self._check_can_run(dep, "destroy")
         if not dep["archive_key"]:
             # Never applied: nothing exists in the cloud.
             self.storage.delete(f"{self._blob_prefix(dep)}/terraform.tfvars.enc")
@@ -591,23 +699,132 @@ class Engine:
         env = build_env(self.settings, self._aws_env())
 
         with self._session(dep, "destroy") as sess:
-            sess.status = "destroy_failed"
-            self.db.update_deployment(deployment_id, status="destroying", last_error=None)
-            assert sess.log is not None
-            with _PREPARE_LOCK:
-                self._restore_workdir(dep, sess.workdir)
-                project = self._project_dir(sess.workdir)
-                rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
-            if rc == 0:
-                rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
-            if rc != 0:
-                sess.error = f"terraform exited with code {rc}"
-                return "destroy_failed"
+            return self._destroy(dep, sess, env, on_line)
 
-            sess.status = "destroyed"
-            sess.discard_workdir = True
-            sess.extra_updates["outputs"] = None
-            return "destroyed"
+    def _destroy(self, dep: Row, sess: _Session, env: dict[str, str], on_line: LineCallback | None) -> str:
+        deployment_id = dep["id"]
+        sess.status = "destroy_failed"
+        self.db.update_deployment(deployment_id, status="destroying", last_error=None)
+        assert sess.log is not None
+        with _PREPARE_LOCK:
+            self._restore_workdir(dep, sess.workdir)
+            project = self._project_dir(sess.workdir)
+            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+        if rc == 0:
+            rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
+        if rc != 0:
+            sess.error = f"terraform exited with code {rc}"
+            return "destroy_failed"
+
+        sess.status = "destroyed"
+        sess.discard_workdir = True
+        sess.extra_updates["outputs"] = None
+        return "destroyed"
+
+    # --- Kubernetes Jobs (EP_STUDIO_RUNNER=kubernetes, see kube.py) -----------
+
+    def keys_for_job(self, deployment_id: str) -> JobKeys:
+        """In the Studio: the keys a Job on this lab gets (never the master key)."""
+        dep = self._get(deployment_id)
+        return JobKeys(deployment_id, self._dek(dep), self._aws_env())
+
+    def start_job(self, deployment_id: str, action: str, job_name: str) -> int:
+        """In the Studio: lock the lab for the Job `job_name` and record its run. Returns the run id.
+
+        The Job does the rest (run_job). If the Job cannot be started, call abort_job.
+        """
+        dep = self._get(deployment_id)
+        self._check_can_run(dep, action)
+        if action == "destroy" and not dep["archive_key"]:
+            raise StudioError(f"deployment {deployment_id} was never applied: destroy it without a Job")
+        self._preflight(deployment_id)
+        if not self.db.try_lock(deployment_id, job=job_name):
+            raise StudioError(f"deployment {deployment_id} is busy (another operation is running)")
+        run_id = self.db.start_run(deployment_id, action, self.actor)
+        self.db.update_deployment(
+            deployment_id, status="applying" if action == "apply" else "destroying", last_error=None
+        )
+        return run_id
+
+    def abort_job(self, deployment_id: str, run_id: int, error: str, status: str = "interrupted") -> None:
+        """In the Studio: a Job that never ran Terraform (it could not be created, or never started)."""
+        self.db.finish_run(run_id, "failed", None)
+        self.db.delete_log_chunks(run_id)
+        self.db.update_deployment(deployment_id, status=status, last_error=error)
+        self.db.unlock(deployment_id)
+
+    def run_job(self, deployment_id: str, run_id: int, job_name: str, recover: bool = False) -> str:
+        """In the Job's pod: run the run `run_id` (apply or destroy) that the Studio started. Returns the status.
+
+        Its home folder is the Job's volume. A pod that is not the first of its Job (`recover`, or the marker
+        file left by the first) only saves what the earlier one left behind: Terraform never runs twice.
+        """
+        dep = self._get(deployment_id)
+        run = self.db.get_run(run_id)
+        if run is None or run["deployment_id"] != deployment_id:
+            raise StudioError(f"run {run_id} of deployment {deployment_id} not found")
+        if dep["lock_job"] != job_name or run["status"] != "running":
+            return "nothing to do"  # an old Job: the run is over, or another Job holds the lab now
+        marker = self.settings.home / JOB_STARTED_MARKER
+        if recover or marker.exists():
+            return self._recover_job(dep, run)
+        _write_private(marker, job_name.encode())
+        env = build_env(self.settings, self._aws_env())
+        with self._job_session(dep, run_id) as sess:
+            if run["action"] == "apply":
+                return self._apply(dep, sess, env, None)
+            return self._destroy(dep, sess, env, None)
+
+    @contextmanager
+    def _job_session(self, dep: Row, run_id: int) -> Iterator[_Session]:
+        """_session for a Job: the Studio already took the lock and recorded the run."""
+        workdir = self._workdir(dep["id"])
+        if workdir.exists():
+            raise StudioError(f"leftover workdir {workdir}")
+        self.settings.live_logs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_path = self.settings.live_logs_dir / f"{dep['id']}-{run_id}.log"
+        sess = _Session(workdir=workdir, log_path=log_path, run_id=run_id)
+        try:
+            with _ChunkedLog(log_path, self.db, self._dek(dep), dep["id"], run_id) as log:
+                sess.log = log  # type: ignore[assignment]
+                yield sess
+        except BaseException as exc:  # includes the stop of the pod (see cli.cmd_job_run): save state below
+            sess.error = "interrupted: the Kubernetes Job was stopped" if isinstance(exc, KeyboardInterrupt) else str(exc)
+            raise
+        finally:
+            self._finish_session(dep, sess, in_job=True)
+
+    def _recover_job(self, dep: Row, run: Row) -> str:
+        """In a Job's pod after an earlier one was lost: save what it left, release the lab. Never runs Terraform."""
+        dep = self._get(dep["id"])  # as it is now: the lost pod may have changed it
+        workdir = self._workdir(dep["id"])
+        log_path = self.settings.live_logs_dir / f"{dep['id']}-{run['id']}.log"
+        updates: dict = {"status": "interrupted", "last_error": JOB_LOST_ERROR}
+        if workdir.exists():
+            self._archive_workdir(dep, workdir)  # if this fails the lab stays locked: the next pod tries again
+            shutil.rmtree(workdir)
+        elif run["action"] == "destroy" and dep["archive_key"] is None:
+            # The lost pod had finished the destroy and deleted the lab's files (see _finish_session).
+            updates = {"status": "destroyed", "last_error": None, "outputs": None}
+        extra = ""
+        if not log_path.exists():  # the earlier pod's volume had no log: take what reached the database
+            extra = "".join(chunk.decode(errors="replace") for _seq, chunk in self.live_log_chunks(dep["id"], run["id"]))
+        extra += f"\n# {JOB_LOST_ERROR}\n"
+        log_key = self._store_log(dep, run["id"], log_path, extra)
+        self.db.finish_run(run["id"], "succeeded" if updates["status"] == "destroyed" else "failed", log_key)
+        self.db.delete_log_chunks(run["id"])
+        self.db.update_deployment(dep["id"], **updates)
+        self.db.unlock(dep["id"])
+        return updates["status"]
+
+    def live_log_chunks(self, deployment_id: str, run_id: int, after_seq: int = -1) -> list[tuple[int, bytes]]:
+        """The pieces of a running Job's log that reached the database, decrypted: [(seq, bytes)]."""
+        dep = self._get(deployment_id)
+        dek = self._dek(dep)
+        return [
+            (row["seq"], crypto.decrypt(dek, bytes(row["data"]), log_chunk_context(deployment_id, run_id, row["seq"])))
+            for row in self.db.log_chunks(run_id, after_seq)
+        ]
 
     def recover(self) -> list[str]:
         """Save workdirs left behind by a crashed/killed process and release stale locks.
@@ -633,7 +850,7 @@ class Engine:
         if self.settings.runs_dir.exists():
             for workdir in self.settings.runs_dir.iterdir():
                 dep = self.db.conn.execute(
-                    "SELECT * FROM deployments WHERE id = ? AND lock_pid IS NULL", (workdir.name,)
+                    "SELECT * FROM deployments WHERE id = ? AND lock_pid IS NULL AND lock_job IS NULL", (workdir.name,)
                 ).fetchone()
                 if dep is None:
                     continue
@@ -672,8 +889,13 @@ class Engine:
         if run is None:
             raise StudioError(f"run {run_id} not found for deployment {deployment_id}")
         live = self.settings.live_logs_dir / f"{deployment_id}-{run['id']}.log"
-        if run["status"] == "running" and live.exists():
-            return live.read_text()
+        if run["status"] == "running":
+            if live.exists():
+                return live.read_text()
+            # In a Kubernetes Job: what reached the database so far.
+            return b"".join(chunk for _seq, chunk in self.live_log_chunks(deployment_id, run["id"])).decode(
+                errors="replace"
+            )
         if not run["log_key"]:
             return ""
         blob = self.storage.get(run["log_key"])

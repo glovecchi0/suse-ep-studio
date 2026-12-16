@@ -94,6 +94,9 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: meta
+        labels: # Longhorn: the snapshot group of deploy/longhorn (ignored elsewhere)
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/ep-studio: enabled
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:
@@ -101,6 +104,9 @@ spec:
             storage: 1Gi
     - metadata:
         name: data
+        labels: # Longhorn: the snapshot group of deploy/longhorn (ignored elsewhere)
+          recurring-job.longhorn.io/source: enabled
+          recurring-job-group.longhorn.io/ep-studio: enabled
       spec:
         accessModes: ["ReadWriteOnce"]
         resources:

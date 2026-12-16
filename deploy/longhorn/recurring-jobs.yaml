@@ -1,7 +1,8 @@
-# Longhorn snapshots of the Studio's data volume, on a schedule. They stay on the cluster's own disks:
-# they protect against mistakes and a broken database, not against losing the cluster (off-cluster
-# backups come with Garage). The volume joins the group `ep-studio` through labels on its PVC
-# (deploy/pvc.yaml).
+# Longhorn snapshots of the Studio's data, on a schedule: the volumes of Postgres and Garage join the
+# group `ep-studio` through labels on their PVCs (deploy/postgres.yaml, deploy/garage/statefulset.yaml).
+# They stay on the cluster's own disks: they protect against mistakes and a broken database, not
+# against losing the cluster (off-cluster backups are a later step). The volumes of the Terraform Jobs
+# are not in the group: they live only until a run is saved.
 apiVersion: longhorn.io/v1beta2
 kind: RecurringJob
 metadata:
