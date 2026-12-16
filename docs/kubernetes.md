@@ -189,7 +189,7 @@ Open `https://studio.<IP>.sslip.io`, accept the certificate warning, **Log in wi
 | status | `kubectl get pods,pvc,jobs,ingress -n ep-studio` |
 | logs | `kubectl logs -n ep-studio deploy/ep-studio -f` |
 | Terraform runs in progress | `kubectl get jobs -n ep-studio -l app.kubernetes.io/component=terraform-run` (Terraform's own log is in the Studio, encrypted) |
-| **new image** (after running the Image pipeline) | `kubectl rollout restart deploy/ep-studio -n ep-studio`, at any time (see below) |
+| **new image** | see [Updating the Studio](#updating-the-studio) |
 | new version of the manifests | the `kubectl kustomize … \| kubectl apply -f -` command of step 8 again |
 | Postgres status | `kubectl get clusters.postgresql.cnpg.io -n ep-studio` (`Cluster in healthy state`; the full name, because `cluster` alone may mean Cluster API's clusters) |
 | Garage status | `kubectl exec -n ep-studio ep-studio-garage-0 -- /garage status` |
@@ -198,9 +198,36 @@ Open `https://studio.<IP>.sslip.io`, accept the certificate warning, **Log in wi
 | renew the certificate (yearly) | step 1 again, then `kubectl rollout restart` is not needed: Traefik reloads it |
 | change the GitHub settings | delete and recreate the Secret (step 3), then `kubectl rollout restart deploy/ep-studio -n ep-studio` |
 
-A restart does not touch the labs being created or destroyed: their Jobs go on, and the new Studio
-picks them up. The runs already going on keep the image they started with; the next ones use the new
-image.
+## Updating the Studio
+
+After a change to the code is pushed to `main`, the cluster still runs the old image: the image is
+built only on request, and the Studio pulls `latest` only when its pod starts again.
+
+1. **Build the image.** On GitHub, the repository → **Actions** → **Image** → **Run workflow**
+   (details in [container-image.md](container-image.md)). Wait until it is green (10-15 minutes).
+2. **Restart the Studio**, so its pod pulls the new `latest`:
+
+   ```bash
+   kubectl rollout restart deploy/ep-studio -n ep-studio
+   ```
+
+   ```bash
+   kubectl rollout status deploy/ep-studio -n ep-studio
+   ```
+
+3. **Check** that the pod runs the new image: the digest (`sha256:…`) must differ from the one before
+   the restart (run the same command before step 2 to compare).
+
+   ```bash
+   kubectl get pod -n ep-studio -l app.kubernetes.io/component=web -o jsonpath='{.items[0].status.containerStatuses[0].imageID}{"\n"}'
+   ```
+
+If the manifests in `deploy/` changed too, apply them first (the command of step 8): applying alone
+does not pull a new image when the Deployment itself is unchanged, the restart does.
+
+This can be done at any time. The labs being created or destroyed are not touched: their Jobs go on,
+and the new Studio picks them up. The runs already going on keep the image they started with; the
+next ones use the new image (the Jobs always run the Studio's own image, by digest).
 
 ## Terraform in Jobs
 
