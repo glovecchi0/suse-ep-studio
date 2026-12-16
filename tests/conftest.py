@@ -66,7 +66,7 @@ def settings(tmp_path, monkeypatch, backends):
     (src / "projects/aws").mkdir(parents=True)
     (src / "projects/aws/main.tf").write_text('module "x" { source = "../../modules/aws/ec2" }\n')
     (src / "modules/aws/ec2").mkdir(parents=True)
-    (src / "modules/aws/ec2/main.tf").write_text("# module\n")
+    (src / "modules/aws/ec2/main.tf").write_text('# module\nresource "aws_iam_role" "vmimport" {\n}\n')
     (src / "docs").mkdir()
     (src / "docs/big.md").write_text("not copied\n")
 

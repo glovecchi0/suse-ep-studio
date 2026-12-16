@@ -62,6 +62,13 @@ def _creds_from_profile(profile: str) -> tuple[str, str, str | None]:
     )
 
 
+TEMPORARY_KEYS_WARNING = (
+    "Warning: these are temporary keys (session token): they expire within a few hours. When they do, an apply\n"
+    "in progress stops halfway and the automatic destroy of your labs cannot run, so labs stay on and keep\n"
+    "costing. A technical IAM user in your own AWS account is strongly recommended: see docs/aws-identity.md."
+)
+
+
 def cmd_creds_set(args: argparse.Namespace) -> int:
     engine = _engine()
     if args.from_env:
@@ -87,6 +94,8 @@ def cmd_creds_set(args: argparse.Namespace) -> int:
             raise StudioError("credentials NOT saved: AWS rejected them (expired or truncated session token?)")
     engine.set_aws_credentials(access_key_id, secret, token)
     print("Saved.")
+    if engine.aws_credentials_kind() == "temporary":
+        print(TEMPORARY_KEYS_WARNING)
     if args.from_env:
         print("Tip: run 'unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN' to clear them from this shell.")
     return 0
@@ -99,6 +108,8 @@ def cmd_creds_status(args: argparse.Namespace) -> int:
         print("AWS credentials: not configured")
         return 0
     print(f"AWS credentials: configured (updated {info['updated_at']})")
+    kind = engine.aws_credentials_kind()
+    print(f"Kind:            {'IAM user key, does not expire' if kind == 'long-lived' else 'temporary, expires within hours'}")
     state, message = engine.check_aws_credentials()
     if state == "valid":
         print(f"AWS check:       valid ({message})")

@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-136 passed in 18.40s
+146 passed in 23.50s
 ```
 
 Useful variants:
@@ -138,6 +138,7 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_tfvars_with_external_ssh_key_is_rejected` | a tfvars pointing to an SSH key outside the workdir is refused (it would not be saved) |
 | `test_same_prefix_and_region_is_rejected` | two live labs cannot share prefix + region (AWS names would collide) |
 | `test_temporary_credentials_require_session_token` | `ASIA…` keys without a session token are refused |
+| `test_credentials_kind` | saved keys are told apart: `temporary` (session token / `ASIA…`) or `long-lived` (IAM user key) |
 | `test_missing_credentials` | nothing starts without AWS credentials |
 | `test_users_are_isolated` | a user can neither list nor destroy another user's deployment |
 | `test_credentials_check_states` | the credentials check returns `missing`, `valid`, `rejected` (expired) and `unchecked` (check disabled) |
@@ -154,6 +155,7 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_creds_from_env_keeps_long_session_token` | `creds set --from-env` keeps a token longer than 1024 chars, prints the verified identity and never the secrets |
 | `test_rejected_credentials_are_not_saved` | credentials rejected by AWS STS (e.g. truncated token) are not stored |
 | `test_creds_from_profile` | `creds set --profile` reads `~/.aws/credentials`; unknown profile is an error |
+| `test_temporary_keys_get_a_warning` | `creds set` warns that temporary keys expire and recommends an IAM user; not for an IAM user key |
 | `test_allowed_ips_command` | `studio allowed-ips` changes the list of a running lab and exits 1 when the update fails |
 | `test_kubeconfig_naming_convention` | `studio kubeconfig` writes `<prefix>-kubeconfig.yml` (0600), refuses names not ending with `-kubeconfig.yml`, needs `--force` to overwrite |
 | `test_from_env_without_variables` | a clear error when the variables are not set in the shell |
@@ -184,6 +186,7 @@ you click in the demo runs exactly the code paths the tests check.
 |---|---|
 | `test_pages_render` | every page renders; `/` goes to Instances; unknown lab shows a "not found" page |
 | `test_credentials_form` | pasting the portal block saves the credentials without showing them; garbage gives a clear error |
+| `test_credentials_page_recommends_a_technical_iam_user` | the page explains both kinds of key and links the two policies; saved temporary keys get the warning, an IAM user key does not; the API says which kind |
 | `test_create_disabled_without_credentials` | the Create page points to Cloud credentials first |
 | `test_create_form_validation_keeps_values` | an invalid prefix shows the error and keeps what the user typed |
 | `test_create_follow_and_destroy` | create → lab page with URL, kubeconfig and password → destroy refused with a wrong confirmation, accepted with the right id → page shows `destroyed` |
@@ -211,6 +214,22 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_a_failed_firewall_update_leaves_the_lab_active` | a failed update keeps the lab `active`, with an error saying the old rules still apply |
 | `test_allowed_ips_change_only_on_an_active_lab` | refused on a lab that is not `active`, and on one that is busy |
 | `test_change_the_allowed_ips_from_the_lab_page_and_the_api` | the lab page form and the API endpoint start the update; bad addresses are refused |
+
+### `test_vmimport_boundary.py`: the VM Import role is capped with an IAM user's key
+
+harvester-cloud creates an IAM role for each lab. With an IAM user's key the Studio gives it a permissions
+boundary, so that key can never create an all-powerful role; with SSO keys nothing changes (see
+[aws-identity.md](aws-identity.md)).
+
+| Test | Checks that… |
+|---|---|
+| `test_the_role_gets_the_boundary` | the override file names harvester-cloud's role and the boundary policy of the key's own account; the log says so |
+| `test_without_a_boundary_the_files_go_away` | with `EP_STUDIO_VMIMPORT_BOUNDARY=""` the files of an earlier run are removed; the default name is `ep-studio-vmimport-boundary` |
+| `test_sso_keys_change_nothing` | with SSO keys no boundary is written, and the files of an earlier run with an IAM user's key are removed |
+| `test_sso_keys_need_no_boundary_policy` | a lab with SSO keys is created as before: no boundary, no policy needed |
+| `test_a_harvester_cloud_without_the_role_is_refused` | if harvester-cloud moves the role, the Studio stops before Terraform instead of creating it without a boundary |
+| `test_an_apply_writes_it_and_explains_a_missing_boundary_policy` | when AWS refuses the role because the boundary policy does not exist, the error says to create it; then the retry works |
+| `test_the_policies_keep_the_key_minimal` | the key's policy: every EC2 permission limited to the Studio's regions, only `m8i` instance types, roles only with the boundary, no other way to change IAM, assuming roles denied, within AWS's size limit; the boundary: only reading `opensuse-vhd-*` and VM Import's snapshot actions |
 
 ### `test_backends.py`: Postgres, Garage and the Terraform environment
 

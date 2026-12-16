@@ -158,3 +158,15 @@ def test_allowed_ips_command(settings, tfvars, capsys):
     assert main(["allowed-ips", dep_id]) == 0  # none: this Studio only
     assert "Allowed IPs: none" in capsys.readouterr().out
     assert main(["allowed-ips", dep_id, "2001:db8::1"]) == 2
+
+
+def test_temporary_keys_get_a_warning(settings, capsys, monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ASIAFAKE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "token")
+    assert main(["creds", "set", "--from-env", "--no-verify"]) == 0
+    assert "temporary keys" in capsys.readouterr().out
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAFAKE")
+    monkeypatch.delenv("AWS_SESSION_TOKEN")
+    assert main(["creds", "set", "--from-env", "--no-verify"]) == 0
+    assert "temporary keys" not in capsys.readouterr().out

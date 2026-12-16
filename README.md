@@ -33,7 +33,8 @@ studio init
 ```
 
 ```bash
-# AWS credentials: paste the "export AWS_..." lines from the AWS access portal, then
+# AWS credentials: the access key of a technical IAM user (recommended, see docs/aws-identity.md)
+# or the "export AWS_..." lines from the AWS access portal (they expire within hours), then
 studio creds set --from-env
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 ```
@@ -65,6 +66,7 @@ Nothing needs to be exported for normal use: the defaults are right.
 | `EP_STUDIO_DATABASE_URL` | (unset: SQLite `studio.db`) | Postgres (`postgresql://user:password@host/db`) instead of SQLite. Meant for Kubernetes |
 | `EP_STUDIO_S3_ENDPOINT`, `EP_STUDIO_S3_BUCKET`, `EP_STUDIO_S3_ACCESS_KEY_ID`, `EP_STUDIO_S3_SECRET_ACCESS_KEY` | (unset: the `storage/` folder) | an S3 bucket (Garage) for the encrypted archives and logs, instead of the folder. Meant for Kubernetes; `EP_STUDIO_S3_REGION` (default `garage`) and `EP_STUDIO_S3_PREFIX` (default none) are optional. These keys are used only for this bucket, never for the labs |
 | `EP_STUDIO_RUNNER` | `local` | `kubernetes`: every apply/destroy in a Kubernetes Job of its own (needs Postgres and S3); see [docs/kubernetes.md](docs/kubernetes.md#terraform-in-jobs). `EP_STUDIO_JOB_STORAGE_CLASS` and `EP_STUDIO_JOB_VOLUME_SIZE` (default `5Gi`) set the Jobs' volume; `EP_STUDIO_JOB_IMAGE` (default: the Studio pod's own image) and `EP_STUDIO_NAMESPACE` (default: the pod's own) are rarely needed |
+| `EP_STUDIO_VMIMPORT_BOUNDARY` | `ep-studio-vmimport-boundary` | with an IAM user's key (not with SSO keys), the IAM policy that caps the VM Import role of every lab (each user of such a key creates it once, see [docs/aws-identity.md](docs/aws-identity.md#the-limit-of-the-vm-import-role-aws-vmimport-boundaryjson)); empty: no boundary, the role is created as harvester-cloud does |
 | `EP_STUDIO_PUBLIC_URL` | (unset) | the Studio's external URL (e.g. `https://studio.example.com`) when it runs behind a proxy |
 | `EP_STUDIO_DEMO_HOME` | `~/.ep-studio-dev` | data folder of the web demo (`studio web` without GitHub login); never the same as `EP_STUDIO_HOME` |
 | `FAKE_TF_DELAY` | `3` in the demo | seconds per step of the demo's fake Terraform: `1` for faster demos |
@@ -100,7 +102,7 @@ Server-rendered pages (FastAPI + Jinja2 + [HTMX](https://htmx.org), styled with
 
 | Section | What you do there |
 |---|---|
-| **Cloud credentials** | paste the block from the AWS access portal (env-variables or credentials-file format); it is verified with STS and stored encrypted |
+| **Cloud credentials** | paste an access key (env-variables or credentials-file format); it is verified with STS and stored encrypted. Recommends a **technical IAM user** in your own AWS account (does not expire, minimal policy and the VM Import role's boundary downloadable from the page, see [docs/aws-identity.md](docs/aws-identity.md)) over the SSO keys of the AWS access portal, and warns when the saved keys are temporary |
 | **Instances** | list of your labs (admins: tick *all users* to also see everybody's, read only, with an *Owner* column) (auto-refresh) with the time left before the automatic destroy and a **+24h** button; each lab page has the TTL with **Extend**, URLs, generated node password (user `rancher`: SSH and VM console; the Harvester UI admin password is chosen at the first login), kubeconfig download, Destroy (type the id to confirm), Retry after a failure, the live Terraform log and the run history |
 | **Create** | only 4 inputs (`prefix`, `region`, `spot_instance`, `harvester_node_count`) plus **Auto-destroy after** (default 24h, see [Auto-destroy](#auto-destroy-ttl)) and the optional **Allowed IPs** (see [Lab firewall](#lab-firewall-allowed-ips)); after submit the same page shows the deploy live |
 
@@ -116,7 +118,7 @@ the login on, the API uses the same session cookie as the pages: without it ever
 
 | Endpoint | Purpose |
 |---|---|
-| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
+| `GET/PUT /api/credentials` | status / save AWS credentials (paste the portal block in `text`); `kind`: `temporary` or `long-lived`; `GET ?check=true` also asks AWS whether they work now (`state`: `valid`, `rejected`, `unchecked`, `missing`) |
 | `GET /api/options` | regions, node counts, prefix rule, defaults |
 | `GET/POST /api/deployments` | list your labs (`?scope=all`: everybody's, admins only, with `owner`) / create a lab (returns 202, apply runs in background); `ttl` in the body (default `24h`), `allowed_ips` (list, optional) |
 | `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
@@ -200,7 +202,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `studio creds set --from-env` | **recommended for temporary keys**: reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` from the current shell |
 | `studio creds set --profile NAME` | reads a profile from `~/.aws/credentials` |
 | `... --no-verify` | skip the check. By default, if the `aws` CLI is installed, credentials are verified with `aws sts get-caller-identity` and **not saved** if AWS rejects them |
-| `studio creds status` | whether credentials are configured, when they were set, and whether **AWS accepts them now** (never the values). Exit code 1 if AWS rejects them |
+| `studio creds status` | whether credentials are configured, when they were set, whether they are temporary or an IAM user key that does not expire, and whether **AWS accepts them now** (never the values). Exit code 1 if AWS rejects them |
 
 ### Lifecycle
 
@@ -405,8 +407,8 @@ seconds and cost nothing.
   *during* a 25-minute apply, Terraform still fails mid-run: save fresh ones and retry the apply / destroy.
 - The credentials check needs the `aws` CLI; without it the Studio skips the check.
 - Auto-destroy needs `studio web` with GitHub login running (or `studio reap` scheduled) **and** valid AWS
-  credentials at that moment. With temporary SSO keys the second part is the weak spot: a
-  long-lived identity for the Studio is a topic for the Kubernetes phase.
+  credentials at that moment. With temporary SSO keys the second part is the weak spot: use a
+  long-lived IAM user with a minimal policy instead, see [docs/aws-identity.md](docs/aws-identity.md).
 - The API has no tokens for scripts yet: it uses the browser session cookie.
 - Team membership is checked at login: someone removed from the teams keeps their session up to
   12 hours, unless you run `studio sessions --revoke <login>`.

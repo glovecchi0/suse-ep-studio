@@ -10,7 +10,8 @@ creates nothing outside its working directory. It is run as a script, not import
   does via `data "local_file" "ssh_private_key"`. This is the property the
   Studio must preserve by archiving the whole workdir.
 
-Behaviour switches (env): FAKE_TF_FAIL_APPLY, FAKE_TF_FAIL_DESTROY,
+Behaviour switches (env): FAKE_TF_FAIL_APPLY (=boundary: AWS refuses the VM Import role, its
+boundary policy is missing), FAKE_TF_FAIL_DESTROY,
 FAKE_TF_DELAY=<seconds per simulated step> (UI development: makes apply/destroy
 take a while and print progress like the real thing).
 """
@@ -86,6 +87,10 @@ def main() -> int:
         key.chmod(0o600)
         print("aws_instance.harvester: Creating...")
         progress("Creating")
+        if os.environ.get("FAKE_TF_FAIL_APPLY") == "boundary":
+            print("Error: creating IAM Role (lab1-vmimport): NoSuchEntity: Scope ARN: "
+                  "arn:aws:iam::123456789012:policy/ep-studio-vmimport-boundary does not exist or is not attachable.")
+            return 1
         if os.environ.get("FAKE_TF_FAIL_APPLY"):
             STATE.write_text(json.dumps({"resources": ["aws_instance.harvester"]}))
             print("Error: timeout while waiting for Harvester")

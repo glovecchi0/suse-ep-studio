@@ -146,3 +146,18 @@ def test_ttl_in_pages(client):
     summary = client.get(f"/instances/{dep_id}/summary").text
     assert "destroyed automatically within a minute" in summary
     assert "expired</span>" in client.get("/instances/table").text
+
+
+def test_credentials_page_recommends_a_technical_iam_user(client):
+    """Both kinds of key are accepted; the page says which one is saved and why an IAM user is better."""
+    page = client.get("/credentials").text
+    assert "technical IAM user" in page and "SSO keys" in page and "/static/aws-iam-policy.json" in page
+    assert "/static/aws-vmimport-boundary.json" in page and "ep-studio-vmimport-boundary" in page
+    assert client.get("/static/aws-vmimport-boundary.json").status_code == 200
+    r = client.post("/credentials", data={"text": PORTAL})
+    assert "Temporary keys" in r.text and "strongly recommended" in r.text
+    assert client.get("/api/credentials").json()["kind"] == "temporary"
+    r = client.post("/credentials", data={"text": 'export AWS_ACCESS_KEY_ID="AKIAX"\nexport AWS_SECRET_ACCESS_KEY="sec"'})
+    assert "IAM user key" in r.text and "Temporary keys" not in r.text
+    assert "IAM user key" in client.get("/credentials").text
+    assert client.get("/api/credentials").json()["kind"] == "long-lived"

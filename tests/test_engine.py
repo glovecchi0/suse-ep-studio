@@ -145,6 +145,15 @@ def test_temporary_credentials_require_session_token(settings):
         e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret", "token")
 
 
+def test_credentials_kind(settings):
+    with Engine(settings) as e:
+        assert e.aws_credentials_kind() is None
+        e.set_aws_credentials("ASIAFAKEFAKEFAKE", "secret", "token")
+        assert e.aws_credentials_kind() == "temporary"
+        e.set_aws_credentials("AKIAFAKEFAKEFAKE", "secret")
+        assert e.aws_credentials_kind() == "long-lived"
+
+
 def test_missing_credentials(settings, tfvars):
     with Engine(settings) as e, pytest.raises(StudioError, match="no AWS credentials"):
         e.create_deployment(tfvars())

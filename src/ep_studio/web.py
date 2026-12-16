@@ -309,11 +309,12 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
 
     @app.get("/api/credentials")
     def get_credentials(request: Request, check: bool = False):
-        """Your own AWS credentials. check=true also asks AWS STS whether they work now
-        (state: valid/rejected/unchecked/missing)."""
+        """Your own AWS credentials. kind: temporary (they expire) or long-lived (an IAM user's key).
+        check=true also asks AWS STS whether they work now (state: valid/rejected/unchecked/missing)."""
         with own(request) as e:
             info = e.aws_credentials_info()
-            result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None}
+            result = {"provider": "aws", "configured": info is not None, "updated_at": info["updated_at"] if info else None,
+                      "kind": e.aws_credentials_kind()}
             if check:
                 result["state"], result["message"] = e.check_aws_credentials()
         return result
@@ -335,7 +336,8 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
         with own(request) as e:
             e.set_aws_credentials(access_key_id, secret, token)
             info = e.aws_credentials_info()
-        return {"provider": "aws", "configured": True, "updated_at": info["updated_at"], "identity": identity}
+            kind = e.aws_credentials_kind()
+        return {"provider": "aws", "configured": True, "updated_at": info["updated_at"], "identity": identity, "kind": kind}
 
     # --- lab options ------------------------------------------------------
 

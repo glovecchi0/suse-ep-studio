@@ -61,6 +61,19 @@ FIREWALL_TARGET = "module.harvester_node.aws_security_group.sg"
 # The status a lab shows while each operation runs.
 RUNNING_STATUS = {"apply": "applying", "destroy": "destroying", "firewall": "updating"}
 
+# The permissions boundary of harvester-cloud's VM Import role (Settings.vmimport_boundary) is added without
+# changing harvester-cloud's code: Terraform merges a *_override.tf file into the resource of the same name in
+# its module folder. The module also gets the account id, to build the policy's ARN.
+VMIMPORT_MODULE = "modules/aws/ec2"
+VMIMPORT_ROLE = 'resource "aws_iam_role" "vmimport"'
+BOUNDARY_FILES = ("ep_studio_boundary.tf", "ep_studio_boundary_override.tf")
+
+
+def _temporary_keys(env: dict[str, str]) -> bool:
+    """SSO / STS keys (a session token, or an ASIA... key id): they expire within hours."""
+    return bool(env.get("AWS_SESSION_TOKEN")) or env.get("AWS_ACCESS_KEY_ID", "").startswith("ASIA")
+
+
 # Recorded as `started_by` on the runs of automatic destroys.
 REAPER_ACTOR = "ttl-reaper"
 
@@ -351,6 +364,13 @@ class Engine:
     def aws_credentials_info(self) -> Row | None:
         """Metadata only (when they were set), never the values."""
         return self.db.get_credentials(self.user_id, PROVIDER)
+
+    def aws_credentials_kind(self) -> str | None:
+        """'temporary' (SSO / STS keys, with a session token: they expire within hours), 'long-lived'
+        (an IAM user's access key: it does not expire) or None if none are saved. Never the values."""
+        if self.db.get_credentials(self.user_id, PROVIDER) is None:
+            return None
+        return "temporary" if _temporary_keys(self._aws_env()) else "long-lived"
 
     def _aws_env(self) -> dict[str, str]:
         if self.job_keys is not None:
@@ -645,6 +665,48 @@ class Engine:
         log.write(f"# Lab firewall open to: {', '.join(cidrs)} (this Studio: {studio_ip})\n")
         log.flush()
 
+    def _write_vmimport_boundary(self, workdir: Path, env: dict[str, str], log: TextIO) -> None:
+        """Give harvester-cloud's VM Import role the permissions boundary (see VMIMPORT_MODULE), when the run
+        uses an IAM user's key: a key that does not expire, which a policy limits to what a lab needs, and
+        which must not be able to create a role more powerful than itself. With SSO keys nothing changes:
+        they expire within hours, and whoever holds them can create roles anyway.
+
+        Rewritten before every run: the files of the last run come back with the lab's folder.
+        """
+        module = workdir / VMIMPORT_MODULE
+        for name in BOUNDARY_FILES:
+            (module / name).unlink(missing_ok=True)
+        boundary = self.settings.vmimport_boundary
+        if not boundary or _temporary_keys(env):
+            return
+        main_tf = module / "main.tf"
+        if VMIMPORT_ROLE not in (main_tf.read_text() if main_tf.is_file() else ""):
+            raise StudioError(
+                f"harvester-cloud changed: no aws_iam_role.vmimport in {VMIMPORT_MODULE}/main.tf, so the Studio cannot limit the VM Import role with its permissions "
+                "boundary. The Studio must be updated for this version of harvester-cloud"
+            )
+        _write_private(module / BOUNDARY_FILES[0], b'data "aws_caller_identity" "ep_studio" {}\n')
+        _write_private(module / BOUNDARY_FILES[1], (
+            "# Written by the SUSE EP Studio: the VM Import role can never do more than this policy allows.\n"
+            f"{VMIMPORT_ROLE} {{\n"
+            f'  permissions_boundary = "arn:aws:iam::${{data.aws_caller_identity.ep_studio.account_id}}:policy/{boundary}"\n'
+            "}\n"
+        ).encode())
+        log.write(f"# VM Import role limited by the permissions boundary {boundary}\n")
+        log.flush()
+
+    def _missing_boundary_hint(self, sess: "_Session") -> str:
+        """When AWS refused the VM Import role because the boundary policy does not exist, say what to do."""
+        boundary = self.settings.vmimport_boundary
+        if not boundary or sess.log is None:
+            return ""
+        sess.log.flush()
+        tail = sess.log_path.read_text(errors="replace")[-20000:]
+        if f"policy/{boundary}" in tail and ("NoSuchEntity" in tail or "does not exist" in tail):
+            return (f": the IAM policy {boundary} does not exist in your AWS account. Create it once (Cloud "
+                    "credentials page, step 1), then retry the apply")
+        return ""
+
     def allowed_ips(self, deployment_id: str) -> tuple[str, ...]:
         """The extra addresses the lab's firewall lets in (empty: only the Studio's)."""
         dep = self._get(deployment_id)
@@ -694,11 +756,12 @@ class Engine:
             tfvars = self._tfvars(dep)
             _write_private(project / "terraform.tfvars", tfvars)
             self._write_allowed_ips(project, tfvars.decode(), sess.log)
+            self._write_vmimport_boundary(sess.workdir, env, sess.log)
             rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
         if rc == 0:
             rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
         if rc != 0:
-            sess.error = f"terraform exited with code {rc}"
+            sess.error = f"terraform exited with code {rc}" + self._missing_boundary_hint(sess)
             return "failed"
 
         outputs = terraform_output_json(self.settings, project, env)
@@ -731,6 +794,7 @@ class Engine:
         with _PREPARE_LOCK:
             self._restore_workdir(dep, sess.workdir)
             project = self._project_dir(sess.workdir)
+            self._write_vmimport_boundary(sess.workdir, env, sess.log)
             rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
         if rc == 0:
             rc = run_terraform(self.settings, ["destroy", "-auto-approve", "-no-color"], project, env, sess.log, on_line)
@@ -791,6 +855,7 @@ class Engine:
             tfvars = self._tfvars(dep)
             _write_private(project / "terraform.tfvars", tfvars)
             self._write_allowed_ips(project, tfvars.decode(), sess.log)
+            self._write_vmimport_boundary(sess.workdir, env, sess.log)
             rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
         if rc == 0:
             rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color", f"-target={FIREWALL_TARGET}"],

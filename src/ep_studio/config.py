@@ -65,6 +65,12 @@ class Settings:
     # The volume each Job works on (Terraform's folder, until it is saved). Default StorageClass if unset.
     job_storage_class: str | None = None
     job_volume_size: str = "5Gi"
+    # Permissions boundary of the IAM role harvester-cloud creates for VM Import (<prefix>-vmimport), used
+    # only when the run has an IAM user's key (not SSO keys): the name of a policy each user of such a key
+    # creates once in their AWS account (docs/aws-identity.md). That key may create the role only with this
+    # boundary, so a stolen key cannot make itself an all-powerful role. Empty (EP_STUDIO_VMIMPORT_BOUNDARY=""):
+    # the role is always created as harvester-cloud does.
+    vmimport_boundary: str = "ep-studio-vmimport-boundary"
     # Demo mode only (scripts/dev-ui.sh): a fake GitHub served by the Studio itself, localhost only.
     fake_github: bool = False
     # The web UI without GitHub login is a demo: fake Terraform, no AWS, its own data folder.
@@ -195,4 +201,5 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         job_image=env.get("EP_STUDIO_JOB_IMAGE") or None,
         job_storage_class=env.get("EP_STUDIO_JOB_STORAGE_CLASS") or None,
         job_volume_size=env.get("EP_STUDIO_JOB_VOLUME_SIZE") or "5Gi",
+        vmimport_boundary=env.get("EP_STUDIO_VMIMPORT_BOUNDARY", "ep-studio-vmimport-boundary").strip(),
     )

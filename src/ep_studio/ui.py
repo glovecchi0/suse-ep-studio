@@ -214,7 +214,9 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
     def credentials_page(request: Request):
         with own(request) as e:
             info = e.aws_credentials_info()
-        return render(request, "credentials.html", nav="credentials", info=info)
+            kind = e.aws_credentials_kind()
+        return render(request, "credentials.html", nav="credentials", info=info, kind=kind,
+                      vmimport_boundary=settings.vmimport_boundary)
 
     @app.post("/credentials", include_in_schema=False)
     def credentials_save(request: Request, text: str = Form("")):
@@ -231,7 +233,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
                 identity = message.removeprefix("verified: ") if message.startswith("verified: ") else None
             else:
                 error = f"AWS rejected the credentials: {message}"
-        info = None
+        info = kind = None
         if error is None:
             with own(request) as e:
                 try:
@@ -239,8 +241,10 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
                 except StudioError as exc:
                     error = str(exc)
                 info = e.aws_credentials_info()
+                kind = e.aws_credentials_kind()
             creds_cache.pop(current_user(request).id, None)
-        response = render(request, "_credentials_status.html", info=info, identity=identity, error=error, saved=error is None)
+        response = render(request, "_credentials_status.html", info=info, kind=kind, identity=identity, error=error,
+                          saved=error is None)
         if error is None:
             response.headers["HX-Trigger"] = "credentials-changed"  # refresh the top bar badge
         return response

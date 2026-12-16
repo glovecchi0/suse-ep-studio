@@ -128,6 +128,7 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | `test_ttl.py` | TTL parsing and expiry arithmetic |
 | `test_web.py` | JSON API: credentials, validation, full lifecycle with the log stream, two labs in parallel |
 | `test_ui.py` | HTML pages and forms, destroy confirmation, retry button, log stream after an action |
+| `test_vmimport_boundary.py` | the permissions boundary of harvester-cloud's VM Import role (IAM user keys only), and the two IAM policies users download |
 | `test_backends.py` | S3 storage (moto), the backend switch, Terraform never seeing the Studio's secrets |
 | `test_auth.py` | GitHub login (fake GitHub), sessions, users isolated, admin rights, cross-site requests, listen address, the real GitHub client against canned answers |
 
@@ -139,6 +140,7 @@ no AWS, no real Terraform. Each test is described in [testing.md](testing.md).
 | `container-image.md` | whoever runs the Studio: what is in the container image, where it is published, how to try it locally |
 | `kubernetes.md` | whoever runs the Studio: install on a cluster from `deploy/`, day-to-day commands, limits |
 | `github-login.md` | whoever runs the Studio: GitHub organisation, teams, OAuth App, first login, troubleshooting |
+| `aws-identity.md` | users: a long-lived AWS IAM user for the Studio, with the minimal policy for harvester-cloud labs (the policies themselves are `src/ep_studio/static/aws-iam-policy.json` and `aws-vmimport-boundary.json`, so the Studio can offer them for download) |
 | `storage-lifecycle.md` | users and contributors: what is saved, when, and how the kubeconfig is handled |
 | `repository-structure.md` | contributors: this page |
 | `testing.md` | contributors: why the automated tests exist, what each one checks, how to add one, the CI |
