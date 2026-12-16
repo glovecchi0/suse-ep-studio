@@ -36,7 +36,7 @@ from .db import is_locked
 from .engine import Engine, StudioError
 from .lab import MAX_ALLOWED_IPS, NODE_COUNTS, REGIONS, LabError, LabSpec, parse_allowed_ips
 
-RUNNING = ("pending", "applying", "destroying")
+RUNNING = ("pending", "applying", "destroying", "updating")
 # How long the result of the credentials check (shown in the top bar) is reused before asking AWS again.
 CREDS_CHECK_CACHE_SECONDS = 300
 BADGE = {
@@ -45,6 +45,7 @@ BADGE = {
     "pending": "busy",
     "applying": "busy",
     "destroying": "busy",
+    "updating": "busy",
     "failed": "bad",
     "destroy_failed": "bad",
     "interrupted": "bad",
@@ -299,7 +300,7 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
             is_owner = e.user_id == current_user(request).id
             owner_login = None if is_owner else e.db.user_login(e.user_id)
             allowed_ips = e.allowed_ips(dep_id) if is_owner else ()
-        return {"allowed_ips": allowed_ips, "dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig and is_owner,
+        return {"allowed_ips": allowed_ips, "client_ip": _public_client_ip(request), "dep": dep, "outputs": outputs, "runs": runs, "has_kubeconfig": has_kubeconfig and is_owner,
                 "is_owner": is_owner, "owner_login": owner_login,
                 "busy": dep["status"] in RUNNING or jobs.running(dep_id)}
 
@@ -358,6 +359,26 @@ def register_ui(app: FastAPI, settings: Settings, jobs, github: GitHub | None = 
         response = render(request, "_instance_summary.html", **_instance_ctx(request, dep_id))
         response.headers["HX-Trigger"] = "lab-extended"  # refresh the instances table, if shown
         return response
+
+    @app.post("/instances/{dep_id}/allowed-ips", include_in_schema=False)
+    def instance_allowed_ips(request: Request, dep_id: str, allowed_ips: str = Form("")):
+        """Change the allowed IPs of a running lab, then follow the short run that updates its firewall."""
+        try:
+            manage = lab(request, dep_id, MANAGE)
+        except AccessDenied as exc:
+            return Response(str(exc), status_code=403)
+        except StudioError as exc:
+            return Response(str(exc), status_code=404)
+        try:
+            with manage as e:
+                owner = e.user_id
+                require_creds(e, request)
+                after = last_run_id(e, dep_id)
+                e.set_allowed_ips(dep_id, allowed_ips)
+            jobs.start(dep_id, "firewall", owner, current_user(request).id)
+        except StudioError as exc:
+            return Response(str(exc), status_code=409)
+        return Response(status_code=204, headers={"HX-Redirect": f"/instances/{dep_id}?follow={after}"})
 
     @app.post("/instances/{dep_id}/apply", include_in_schema=False)
     def instance_apply(request: Request, dep_id: str):

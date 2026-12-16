@@ -129,6 +129,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return _report(engine, args.id, status)
 
 
+def cmd_allowed_ips(args: argparse.Namespace) -> int:
+    """Change who may reach a running lab (besides this Studio), then update its firewall."""
+    engine = _engine()
+    cidrs = engine.set_allowed_ips(args.id, args.ips)
+    print(f"Allowed IPs: {', '.join(cidrs) or 'none'} (+ this Studio). Updating the firewall...")
+    status = engine.firewall(args.id, on_line=_print_line)
+    rc = _report(engine, args.id, status)
+    return 1 if engine.get(args.id)["last_error"] else rc  # a failed update leaves the lab active
+
+
 def cmd_destroy(args: argparse.Namespace) -> int:
     engine = _engine()
     dep = engine.get(args.id)
@@ -331,6 +341,11 @@ def build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("apply", help="re-run terraform apply on an existing deployment (e.g. after a failure)")
     a.add_argument("id")
     a.set_defaults(func=cmd_apply)
+
+    ai = sub.add_parser("allowed-ips", help="change who may reach a running lab (replaces the list) and update its firewall")
+    ai.add_argument("id")
+    ai.add_argument("ips", nargs="*", help="IPv4 addresses or networks; none: this Studio only")
+    ai.set_defaults(func=cmd_allowed_ips)
 
     x = sub.add_parser("destroy", help="terraform destroy using the saved workdir")
     x.add_argument("id")

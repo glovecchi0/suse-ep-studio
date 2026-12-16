@@ -144,3 +144,17 @@ def test_ttl_commands(settings, tfvars, tmp_path, capsys):
     assert f"{dep_id}: TTL expired" in out and f"{dep_id}: destroyed" in out
     assert main(["deploy", "--tfvars", str(lab), "--ttl", "31d"]) == 2
     assert "longer than the maximum" in capsys.readouterr().err
+
+
+def test_allowed_ips_command(settings, tfvars, capsys):
+    e = Engine(settings)
+    e.set_aws_credentials("AKIAFAKE", "secret")
+    dep_id = e.create_deployment(tfvars("lab1"))
+    e.apply(dep_id)
+    e.close()
+    assert main(["allowed-ips", dep_id, "192.0.2.1", "198.51.100.0/24"]) == 0
+    out = capsys.readouterr().out
+    assert "Allowed IPs: 192.0.2.1/32, 198.51.100.0/24 (+ this Studio)" in out and "-target=" in out
+    assert main(["allowed-ips", dep_id]) == 0  # none: this Studio only
+    assert "Allowed IPs: none" in capsys.readouterr().out
+    assert main(["allowed-ips", dep_id, "2001:db8::1"]) == 2

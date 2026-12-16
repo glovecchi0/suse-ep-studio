@@ -10,7 +10,7 @@ Tested on RKE2 1.35 (5 nodes on Google Cloud) and k3s 1.36 (5 nodes on AWS), bot
 
 | Object (namespace `ep-studio`) | File | Role |
 |---|---|---|
-| Postgres `ep-studio-db` (CloudNativePG), 2 instances, 5 GiB each | `postgres.yaml` | the database: users, encrypted credentials, labs, runs, login sessions |
+| Postgres `ep-studio-db` (CloudNativePG), 2 instances, 5 GiB each, synchronous replica | `postgres.yaml` | the database: users, encrypted credentials, labs, runs, login sessions. A write is confirmed only once the replica has it too, so a lost primary loses nothing; with the replica down, writes go on (`dataDurability: preferred`) instead of stopping the Studio |
 | Garage `ep-studio-garage` (StatefulSet), 3 nodes, 10 GiB each | `garage/` | S3 store for the encrypted lab archives and logs; each object on all 3 nodes |
 | Longhorn RecurringJobs `ep-studio-hourly`, `ep-studio-daily` (optional) | `longhorn/` | snapshots of the Postgres and Garage volumes: every hour (last 24) and every day (last 7) |
 | Deployment `ep-studio`, **1 replica** | `deployment.yaml` | the Studio: web UI, API, TTL reaper; starts a Job for each apply/destroy. Keeps nothing on disk |
@@ -306,8 +306,9 @@ if the data is gone for good, the key's copy in AWS Secrets Manager (`ep-studio/
   runs harvester-cloud's code from GitHub, as before.
 - **The labs' firewall.** SSH, kubectl (6443), HTTP and the VM consoles of a lab are open only to the
   outgoing IP of the node where its last apply ran, and to the **Allowed IPs** chosen in Create: add
-  yours there (**Add my IP**), or the kubeconfig will not work from your machine. See
-  [Lab firewall](../README.md#lab-firewall-allowed-ips). Each apply uses the IP of its own Job's node.
+  yours there (**Add my IP**), or the kubeconfig will not work from your machine; on a running lab,
+  **Change the allowed IPs** on its page. See [Lab firewall](../README.md#lab-firewall-allowed-ips).
+  Each apply uses the IP of its own Job's node.
 - **Back-ups**: Postgres and Garage keep several copies, but all on this cluster: they survive a node,
   not the loss of the cluster. Copies outside it (e.g. to AWS S3) are planned; the master key already
   has one in AWS Secrets Manager.

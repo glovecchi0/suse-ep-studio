@@ -137,3 +137,85 @@ def test_api_accepts_allowed_ips(ui):
         assert r.status_code == 202
         client.jobs.wait_all()
         assert client.get("/api/options").json()["max_allowed_ips"] == MAX_ALLOWED_IPS
+
+
+# --- changing the allowed IPs of a running lab ------------------------------
+
+
+def test_change_the_allowed_ips_of_a_running_lab(engine):
+    dep_id = engine.create_lab(LabSpec("lab1", "eu-central-1", False, 1, allowed_ips=("203.0.113.10/32",)))
+    assert engine.apply(dep_id) == "active"
+    archive = engine.get(dep_id)["archive_key"]
+    password = engine.lab_secrets(dep_id)["harvester_password"]
+
+    assert engine.set_allowed_ips(dep_id, "192.0.2.1, 198.51.100.0/24") == ("192.0.2.1/32", "198.51.100.0/24")
+    assert engine.firewall(dep_id) == "active"
+
+    dep = engine.get(dep_id)
+    assert dep["status"] == "active" and dep["last_error"] is None and dep["archive_key"] == archive
+    assert engine.allowed_ips(dep_id) == ("192.0.2.1/32", "198.51.100.0/24")
+    assert engine.lab_secrets(dep_id)["harvester_password"] == password  # the rest of the tfvars is kept
+    log = engine.log(dep_id)
+    # Only the firewall, with the Studio's own address first.
+    assert "-target=module.harvester_node.aws_security_group.sg" in log
+    assert 'firewall: public_ip_source_addresses = ["198.51.100.7/32", "192.0.2.1/32", "198.51.100.0/24"]' in log
+    assert _project_file(engine, dep_id, ALLOWED_IPS_FILE) == (
+        'public_ip_source_addresses = ["198.51.100.7/32", "192.0.2.1/32", "198.51.100.0/24"]\n')
+    assert engine.runs(dep_id)[-1]["action"] == "firewall"
+
+    # Empty list: back to harvester-cloud's own address, the old list does not come back with the folder.
+    assert engine.set_allowed_ips(dep_id, "") == ()
+    assert engine.firewall(dep_id) == "active"
+    assert "firewall: harvester-cloud default" in engine.log(dep_id)
+    assert _project_file(engine, dep_id, ALLOWED_IPS_FILE) is None
+    assert engine.destroy(dep_id) == "destroyed"  # the saved state is still the whole lab
+
+
+def test_a_failed_firewall_update_leaves_the_lab_active(engine, monkeypatch):
+    dep_id = engine.create_lab(LabSpec("lab1", "eu-central-1", False, 1))
+    engine.apply(dep_id)
+    engine.set_allowed_ips(dep_id, "192.0.2.1")
+    monkeypatch.setenv("FAKE_TF_FAIL_APPLY", "1")
+    assert engine.firewall(dep_id) == "active"
+    dep = engine.get(dep_id)
+    assert dep["status"] == "active" and "firewall was not updated" in dep["last_error"]
+    assert engine.runs(dep_id)[-1]["status"] == "failed"
+
+
+def test_allowed_ips_change_only_on_an_active_lab(engine):
+    dep_id = engine.create_lab(LabSpec("lab1", "eu-central-1", False, 1))
+    with pytest.raises(StudioError, match="active lab only"):
+        engine.set_allowed_ips(dep_id, "192.0.2.1")  # pending: nothing in AWS yet
+    engine.apply(dep_id)
+    with pytest.raises(StudioError, match="allowed_ips"):
+        engine.set_allowed_ips(dep_id, "2001:db8::1")
+    engine.db.try_lock(dep_id, pid=1)
+    with pytest.raises(StudioError, match="busy"):
+        engine.set_allowed_ips(dep_id, "192.0.2.1")
+    engine.db.unlock(dep_id)
+    engine.destroy(dep_id)
+    with pytest.raises(StudioError, match="active lab only"):
+        engine.set_allowed_ips(dep_id, "192.0.2.1")
+
+
+def test_change_the_allowed_ips_from_the_lab_page_and_the_api(ui):
+    with ui("9.9.9.9") as client:
+        client.post("/credentials", data={"text": PORTAL})
+        r = client.post("/create", data=FORM)
+        dep_id = r.text.split("/instances/")[1].split('"')[0]
+        client.jobs.wait_all()
+        page = client.get(f"/instances/{dep_id}").text
+        assert "Update firewall" in page and 'data-target="lab-allowed-ips"' in page  # with Add my IP
+
+        r = client.post(f"/instances/{dep_id}/allowed-ips", data={"allowed_ips": "9.9.9.9"})
+        assert r.status_code == 204 and r.headers["HX-Redirect"].startswith(f"/instances/{dep_id}?follow=")
+        client.jobs.wait_all()
+        assert "<code>9.9.9.9/32</code>" in client.get(f"/instances/{dep_id}").text
+        r = client.post(f"/instances/{dep_id}/allowed-ips", data={"allowed_ips": "nope"})
+        assert r.status_code == 409 and "allowed_ips" in r.text
+
+        r = client.put(f"/api/deployments/{dep_id}/allowed-ips", json={"allowed_ips": ["192.0.2.1", "192.0.2.1"]})
+        assert r.status_code == 202 and r.json()["allowed_ips"] == ["192.0.2.1/32"]
+        client.jobs.wait_all()
+        dep = client.get(f"/api/deployments/{dep_id}").json()
+        assert dep["status"] == "active" and [r["action"] for r in dep["runs"]] == ["apply", "firewall", "firewall"]

@@ -69,6 +69,11 @@ class ExtendIn(BaseModel):
     ttl: str = ttl.DEFAULT_TTL
 
 
+class AllowedIpsIn(BaseModel):
+    # The whole new list (replaces the old one); empty: only the Studio's own address.
+    allowed_ips: list[str] = Field(default_factory=list)
+
+
 # --- background jobs ------------------------------------------------------
 
 
@@ -391,7 +396,7 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
         user = current_user(request)
         with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
-            if dep["status"] in ("destroyed", "destroying", "applying") or is_locked(dep):
+            if dep["status"] in ("destroyed", "destroying", "applying", "updating") or is_locked(dep):
                 raise HTTPException(409, f"cannot apply: deployment is {dep['status']}")
             e.require_valid_aws_credentials()
         jobs.start(dep_id, "apply", e.user_id, user.id)
@@ -402,12 +407,22 @@ def create_app(settings: Settings | None = None, github: GitHub | None = None) -
         user = current_user(request)
         with lab(request, dep_id, MANAGE) as e:
             dep = e.get(dep_id)
-            if dep["status"] in ("destroyed", "destroying", "applying") or is_locked(dep):
+            if dep["status"] in ("destroyed", "destroying", "applying", "updating") or is_locked(dep):
                 raise HTTPException(409, f"cannot destroy: deployment is {dep['status']}")
             if dep["archive_key"]:  # never-applied deployments need no AWS call
                 e.require_valid_aws_credentials()
         jobs.start(dep_id, "destroy", e.user_id, user.id)
         return {"id": dep_id}
+
+    @app.put("/api/deployments/{dep_id}/allowed-ips", status_code=202)
+    def set_allowed_ips(request: Request, dep_id: str, body: AllowedIpsIn):
+        """Change who may reach a running lab: its firewall is updated by a short Terraform run."""
+        user = current_user(request)
+        with lab(request, dep_id, MANAGE) as e:
+            e.require_valid_aws_credentials()  # before the tfvars changes: the update must be able to run
+            cidrs = e.set_allowed_ips(dep_id, body.allowed_ips)
+        jobs.start(dep_id, "firewall", e.user_id, user.id)
+        return {"id": dep_id, "allowed_ips": list(cidrs)}
 
     @app.post("/api/deployments/{dep_id}/extend")
     def extend_deployment(request: Request, dep_id: str, body: ExtendIn):

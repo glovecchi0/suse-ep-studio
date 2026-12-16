@@ -4,7 +4,8 @@ Used by the tests and by the demo (`studio web` without GitHub login): it never 
 creates nothing outside its working directory. It is run as a script, not imported.
 
 - apply: writes terraform.tfstate, the generated SSH key and the kubeconfig into the cwd
-  (like harvester-cloud does with path.cwd).
+  (like harvester-cloud does with path.cwd). With -target (the firewall of a running lab): prints the
+  allowed IPs it was given, changes nothing else.
 - destroy: refuses to run if the SSH key file is missing, like the real project
   does via `data "local_file" "ssh_private_key"`. This is the property the
   Studio must preserve by archiving the whole workdir.
@@ -64,6 +65,19 @@ def main() -> int:
     if not os.environ.get("AWS_ACCESS_KEY_ID") or not os.environ.get("AWS_SECRET_ACCESS_KEY"):
         print("Error: No valid credential sources found")
         return 1
+
+    if cmd == "apply" and any(arg.startswith("-target=") for arg in sys.argv[2:]):
+        # Only the given resources, e.g. the firewall when the allowed IPs of a running lab change.
+        if not STATE.exists():
+            print("Error: no state")
+            return 1
+        firewall = Path("ep-studio.auto.tfvars")
+        print(f"firewall: {firewall.read_text().strip() if firewall.exists() else 'harvester-cloud default'}")
+        if os.environ.get("FAKE_TF_FAIL_APPLY"):
+            print("Error: UnauthorizedOperation: ec2:AuthorizeSecurityGroupIngress")
+            return 1
+        print("Apply complete! Resources: 0 added, 1 changed, 0 destroyed.")
+        return 0
 
     if cmd == "apply":
         p = prefix()

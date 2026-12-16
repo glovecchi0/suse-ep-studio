@@ -41,7 +41,7 @@ cd ~/suse/suse-ep-studio && .venv/bin/pytest -q
 
 ```
 .............................................                            [100%]
-130 passed in 17.86s
+136 passed in 18.40s
 ```
 
 Useful variants:
@@ -154,6 +154,7 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_creds_from_env_keeps_long_session_token` | `creds set --from-env` keeps a token longer than 1024 chars, prints the verified identity and never the secrets |
 | `test_rejected_credentials_are_not_saved` | credentials rejected by AWS STS (e.g. truncated token) are not stored |
 | `test_creds_from_profile` | `creds set --profile` reads `~/.aws/credentials`; unknown profile is an error |
+| `test_allowed_ips_command` | `studio allowed-ips` changes the list of a running lab and exits 1 when the update fails |
 | `test_kubeconfig_naming_convention` | `studio kubeconfig` writes `<prefix>-kubeconfig.yml` (0600), refuses names not ending with `-kubeconfig.yml`, needs `--force` to overwrite |
 | `test_from_env_without_variables` | a clear error when the variables are not set in the shell |
 | `test_ttl_commands` | `deploy --ttl`, `EXPIRES IN` in `list`, `extend`, `reap` (nothing to do, then destroys an expired lab), bad and too long TTLs |
@@ -206,6 +207,10 @@ you click in the demo runs exactly the code paths the tests check.
 | `test_create_form_field_and_lab_page` | the Create field, its error keeping what was typed, the list on the lab page |
 | `test_add_my_ip_button_for_a_public_client` | **Add my IP** appears only for a public browser address |
 | `test_api_accepts_allowed_ips` | the API takes `allowed_ips`, refuses IPv6, shows the limit in `/api/options` |
+| `test_change_the_allowed_ips_of_a_running_lab` | on a running lab the new list replaces the old one in the saved tfvars, a targeted apply touches only the security group, the lab goes back to `active`; an empty list removes the line |
+| `test_a_failed_firewall_update_leaves_the_lab_active` | a failed update keeps the lab `active`, with an error saying the old rules still apply |
+| `test_allowed_ips_change_only_on_an_active_lab` | refused on a lab that is not `active`, and on one that is busy |
+| `test_change_the_allowed_ips_from_the_lab_page_and_the_api` | the lab page form and the API endpoint start the update; bad addresses are refused |
 
 ### `test_backends.py`: Postgres, Garage and the Terraform environment
 
@@ -244,6 +249,7 @@ of retries, or refuse to create a Job.
 | `test_jobs_run_the_studio_image_by_digest` | the Jobs use the Studio pod's own image, by digest |
 | `test_a_volume_being_deleted_is_deleted_once` | a volume Kubernetes is still removing is not deleted again; the routine clean-up is logged, not reported |
 | `test_a_volume_left_without_a_job_is_reported` | a volume whose Job never came is deleted, and reported |
+| `test_the_firewall_of_a_running_lab_changes_in_a_job` | the allowed-IPs update runs in a Job too, and the lab is `active` again after it |
 
 ### `test_awscheck.py`: is the prefix free in AWS?
 
@@ -269,7 +275,7 @@ GitHub is replaced by `FakeGitHub` (the same one as the demo mode): no network.
 | `test_logout_and_expiry_end_the_session` | after logout or after 12 h the old cookie is useless |
 | `test_cross_site_posts_are_refused` (+ `_in_local_mode_too`) | a POST/PUT from a page of another site is refused, also without login |
 | `test_users_see_only_their_own_labs_and_credentials` | another user's lab is "not found" for every page and endpoint; credentials are per user; prefixes are unique per user |
-| `test_admin_only_views_other_users_labs` | an admin lists every lab with its owner (GitHub profile link), sees its status and log, and nothing more: no password, kubeconfig, destroy, extend or retry, from the API or the pages; the owner still manages it and the run records who started it |
+| `test_admin_only_views_other_users_labs` | an admin lists every lab with its owner (GitHub profile link), sees its status and log, and nothing more: no password, kubeconfig, destroy, extend, retry or firewall change, from the API or the pages; the owner still manages it and the run records who started it |
 | `test_reaper_serves_every_user` | the TTL reaper destroys expired labs of web users too, recorded as `ttl-reaper` |
 | `test_listen_address_and_settings_rules` | no non-localhost address without login, demo login localhost only, warning without HTTPS, half GitHub configuration refused |
 | `test_sessions_command` | `studio sessions` lists, revokes one user, revokes everybody |

@@ -122,6 +122,7 @@ the login on, the API uses the same session cookie as the pages: without it ever
 | `POST /api/deployments/{id}/extend` | postpone the automatic destroy: `{"ttl": "24h"}` |
 | `GET /api/deployments/{id}` | status, outputs, runs |
 | `POST /api/deployments/{id}/apply`, `/destroy` | retry / destroy (202, background) |
+| `PUT /api/deployments/{id}/allowed-ips` | change the firewall of a running lab: `{"allowed_ips": [...]}` (202, background, see [Lab firewall](#lab-firewall-allowed-ips)) |
 | `GET /api/deployments/{id}/logs[/stream]` | full log / live log (Server-Sent Events) |
 | `GET /api/deployments/{id}/kubeconfig`, `/secrets` | kubeconfig download, node password (owner only) |
 
@@ -209,6 +210,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 | `studio extend ID [--ttl 24h]` | postpones the automatic destroy by `--ttl` (from now if already expired) |
 | `studio reap [-v]` | destroys **now** the labs whose TTL has expired, of every user (`studio web` does it every minute; use this without the web UI, e.g. from cron) |
 | `studio apply ID` | re-runs `init` + `apply` on an **existing** deployment (after an error, Ctrl-C, `interrupted`) |
+| `studio allowed-ips ID [IP ...]` | changes the allowed IPs of an `active` lab (only its firewall, in seconds); no IP = harvester-cloud's default. See [Lab firewall](#lab-firewall-allowed-ips) |
 | `studio destroy ID [--yes]` | `destroy` from the saved workdir; without `--yes` asks you to type the id. On success the archive is deleted |
 | `studio recover` | saves workdirs left by a crash and releases stale locks (also runs automatically on every command) |
 | `studio sessions [--revoke LOGIN \| --all]` | web UI logins: list them, log one GitHub user or everybody out (see [Login](#login-github)) |
@@ -229,6 +231,7 @@ The Studio does not use your own checkout: it manages its copy of harvester-clou
 |---|---|---|
 | `pending` | created, never applied | `apply`, or `destroy` (instant) |
 | `applying` / `destroying` | Terraform running | `logs`, `show` |
+| `updating` | the lab's firewall is changing (allowed IPs); the lab keeps running | `logs`, `show`; back to `active` when done |
 | `active` | lab ready | `show`, `kubeconfig`, `destroy`, `apply` (re-apply) |
 | `failed` | apply failed or interrupted (workdir saved) | `logs`, then `apply` or `destroy` |
 | `destroy_failed` | destroy failed (archive kept) | `logs`, then `destroy` again |
@@ -315,7 +318,21 @@ ports, and the lab's kubeconfig times out from your machine.
   address, and Terraform needs SSH to the lab during the apply. The run log shows the final list
   (`# Lab firewall open to: ...`).
 - Empty list: nothing changes, harvester-cloud allows only the Studio's IP.
-- The lab page shows the list. Changing it on a running lab is not there yet.
+- The lab page shows the list.
+
+**On a running lab** the list can be changed (owner only, lab `active`): the new list replaces the old
+one, and the Studio's IP is added again as above.
+
+| Where | How |
+|---|---|
+| web UI | lab page → **Change the allowed IPs** → **Update firewall**; an empty box goes back to harvester-cloud's default |
+| API | `PUT /api/deployments/{id}/allowed-ips` with `{"allowed_ips": ["203.0.113.10"]}` (202, background) |
+| CLI | `studio allowed-ips ID 203.0.113.10 198.51.100.0/24`; no address = back to the default |
+
+The Studio runs a Terraform apply limited to the lab's security group
+(`-target=module.harvester_node.aws_security_group.sg`): it takes seconds, the rules change in place and
+nothing else of the lab is touched. Meanwhile the lab shows `updating`. If the update fails, the lab stays
+`active` with the old rules and the error says so: look at the log and try again.
 
 The Studio's IP is asked to `icanhazip.com` (as harvester-cloud does) before each apply. If that is not
 the address AWS sees (e.g. a cluster with several exit IPs), set `EP_STUDIO_EGRESS_IP`.
@@ -387,8 +404,6 @@ seconds and cost nothing.
   checks them before every operation (see [Credentials check](#credentials-check)), but if they expire
   *during* a 25-minute apply, Terraform still fails mid-run: save fresh ones and retry the apply / destroy.
 - The credentials check needs the `aws` CLI; without it the Studio skips the check.
-- The allowed IPs of a lab are chosen at creation: adding or removing one on a running lab is not
-  there yet (see [Lab firewall](#lab-firewall-allowed-ips)).
 - Auto-destroy needs `studio web` with GitHub login running (or `studio reap` scheduled) **and** valid AWS
   credentials at that moment. With temporary SSO keys the second part is the weak spot: a
   long-lived identity for the Studio is a topic for the Kubernetes phase.

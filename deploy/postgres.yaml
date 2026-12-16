@@ -11,6 +11,15 @@ spec:
   # Pinned major version: an operator upgrade must not move the database to a new major by itself.
   # Minor updates (18.x) come with the image.
   imageName: ghcr.io/cloudnative-pg/postgresql:18-system-trixie
+  # Synchronous replication: a write is confirmed only once the replica has it too, so losing the
+  # primary loses nothing that was confirmed. `preferred`: with the replica down (node maintenance)
+  # the database keeps working on its own instead of stopping every write; it waits for the replica
+  # again as soon as it is back.
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
   bootstrap:
     initdb:
       database: studio

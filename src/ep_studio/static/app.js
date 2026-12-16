@@ -79,7 +79,7 @@
     });
   });
 
-  // Create form: <button data-add-ip="1.2.3.4" data-target="field-id"> appends the address to the field.
+  // Create form and lab page: <button data-add-ip="1.2.3.4" data-target="field-id"> appends the address to the field.
   document.addEventListener("click", function (e) {
     var btn = e.target.closest("[data-add-ip]");
     if (!btn) return;

@@ -107,7 +107,7 @@ MIGRATIONS = (
 )
 
 # Statuses in which cloud resources may still exist.
-LIVE_STATUSES = ("pending", "applying", "active", "failed", "destroying", "destroy_failed", "interrupted")
+LIVE_STATUSES = ("pending", "applying", "active", "updating", "failed", "destroying", "destroy_failed", "interrupted")
 
 
 def now() -> str:

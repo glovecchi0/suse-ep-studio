@@ -41,6 +41,21 @@
     {% if is_owner and dep.status != 'destroyed' %}
       <p>Allowed IPs <small class="muted">(kubeconfig, SSH, VM consoles)</small><br>
         {% for ip in allowed_ips %}<code>{{ ip }}</code> {% endfor %}<small class="muted">{% if allowed_ips %}+ {% endif %}this Studio</small></p>
+      {% if dep.status == 'active' and not busy %}
+      <details>
+        <summary><small>Change the allowed IPs</small></summary>
+        <form hx-post="/instances/{{ dep.id }}/allowed-ips" hx-target="#allowed-ips-msg" hx-disabled-elt="find button">
+          <input id="lab-allowed-ips" name="allowed_ips" value="{{ allowed_ips | join(', ') }}" autocomplete="off"
+                 placeholder="e.g. 203.0.113.10, 198.51.100.0/24" aria-label="Allowed IPs">
+          {% if client_ip %}<button type="button" class="outline secondary small" data-add-ip="{{ client_ip }}"
+                  data-target="lab-allowed-ips">Add my IP ({{ client_ip }})</button>{% endif %}
+          <button class="outline small">Update firewall</button><br>
+          <small class="muted">The whole list, replacing the current one; empty: this Studio only. A short Terraform
+            run changes the lab's firewall and nothing else (about a minute).</small>
+        </form>
+        <p id="allowed-ips-msg" class="notice-slot"></p>
+      </details>
+      {% endif %}
     {% endif %}
     {% if dep.status != 'destroyed' and is_owner %}
       <div id="secrets">

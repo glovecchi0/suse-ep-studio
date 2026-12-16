@@ -439,3 +439,18 @@ def test_a_volume_left_without_a_job_is_reported(studio, jobs, cluster):
     cluster.create_pvc(kube.pvc_manifest(studio.settings, "hc-00000000", 7))
     assert jobs.reconcile() == ["deleted volume ep-studio-run-hc-00000000-7, left without a Job"]
     assert cluster.pvcs == {}
+
+
+def test_the_firewall_of_a_running_lab_changes_in_a_job(studio, jobs, cluster, tfvars):
+    dep_id = studio.create_deployment(tfvars("lab1"))
+    jobs.start(dep_id, "apply", studio.user_id)
+    jobs.wait_all()
+    jobs.reconcile()
+    studio.set_allowed_ips(dep_id, "192.0.2.1")
+    jobs.start(dep_id, "firewall", studio.user_id)
+    jobs.wait_all()
+    dep = studio.get(dep_id)
+    assert dep["status"] == "active" and dep["last_error"] is None and dep["lock_job"] is None
+    assert '"192.0.2.1/32"' in studio.log(dep_id) and "-target=" in studio.log(dep_id)
+    jobs.reconcile()
+    assert cluster.jobs == {} and cluster.pvcs == {}

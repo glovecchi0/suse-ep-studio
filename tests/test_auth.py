@@ -195,6 +195,8 @@ def test_admin_only_views_other_users_labs(client):
     assert client.post(f"/instances/{dep_id}/destroy", headers={"HX-Prompt": dep_id}).status_code == 403
     assert client.post(f"/instances/{dep_id}/apply").status_code == 403
     assert client.post(f"/instances/{dep_id}/extend", data={"ttl": "1h"}).status_code == 403
+    assert client.put(f"/api/deployments/{dep_id}/allowed-ips", json={"allowed_ips": ["192.0.2.1"]}).status_code == 403
+    assert client.post(f"/instances/{dep_id}/allowed-ips", data={"allowed_ips": "192.0.2.1"}).status_code == 403
     client.jobs.wait_all()
     dep = client.get(f"/api/deployments/{dep_id}").json()
     assert dep["status"] == "active" and [r["action"] for r in dep["runs"]] == ["apply"]

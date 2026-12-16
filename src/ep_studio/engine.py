@@ -42,7 +42,8 @@ from . import crypto, ttl
 from .awscheck import find_name_clashes
 from .config import Settings
 from .db import LOCAL_USER_ID, Database, Row, is_locked
-from .lab import LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, read_allowed_ips, read_lab_secrets
+from .lab import (ALLOWED_IPS_VAR, LabError, LabSpec, allowed_ips_tfvars, build_tfvars, generate_secret, parse_allowed_ips,
+                  read_allowed_ips, read_lab_secrets)
 from .runner import LineCallback, build_env, run_terraform, terraform_output_json
 from .source import prepare_source
 from .storage import Storage, make_storage
@@ -52,6 +53,13 @@ PROVIDER = "aws"
 # Statuses the TTL reaper destroys automatically. Not destroy_failed: a destroy that failed for a
 # reason other than credentials needs a human to read the log first (the UI shows it).
 REAPABLE_STATUSES = ("pending", "active", "failed", "interrupted")
+
+# The one resource a change of a running lab's allowed IPs touches: its AWS security group (harvester-cloud,
+# modules/aws/ec2). Applying only it changes the firewall rules in place, and nothing else of the lab.
+FIREWALL_TARGET = "module.harvester_node.aws_security_group.sg"
+
+# The status a lab shows while each operation runs.
+RUNNING_STATUS = {"apply": "applying", "destroy": "destroying", "firewall": "updating"}
 
 # Recorded as `started_by` on the runs of automatic destroys.
 REAPER_ACTOR = "ttl-reaper"
@@ -627,6 +635,8 @@ class Engine:
             user_ips = read_allowed_ips(tfvars)
         except LabError as exc:
             raise StudioError(str(exc)) from exc
+        # The file of the last run comes back with the lab's folder: the tfvars says what it must be now.
+        (project / ALLOWED_IPS_FILE).unlink(missing_ok=True)
         if not user_ips:
             return
         studio_ip = f"{self.egress_ip()}/32"
@@ -651,6 +661,9 @@ class Engine:
             raise StudioError(f"deployment {dep['id']} is {dep['status']}")
         if action == "destroy" and dep["status"] == "destroyed":
             raise StudioError(f"deployment {dep['id']} is already destroyed")
+        if action == "firewall" and (dep["status"] != "active" or not dep["archive_key"]):
+            raise StudioError(f"the allowed IPs can be changed on an active lab only; deployment {dep['id']} "
+                              f"is {dep['status']}")
 
     def apply(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
         """terraform init + apply. Works for a new deployment and to retry a failed one. Returns the final status."""
@@ -730,6 +743,63 @@ class Engine:
         sess.extra_updates["outputs"] = None
         return "destroyed"
 
+    # --- the allowed IPs of a running lab ------------------------------------
+
+    def set_allowed_ips(self, deployment_id: str, allowed_ips: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+        """Record the new list of extra addresses of an active lab in its tfvars. Returns it, normalised.
+
+        The firewall changes only with the `firewall` operation that follows (firewall(), or a Job).
+        """
+        dep = self._get(deployment_id)
+        self._check_can_run(dep, "firewall")
+        if is_locked(dep):
+            raise StudioError(f"deployment {deployment_id} is busy (another operation is running)")
+        try:
+            cidrs = parse_allowed_ips(allowed_ips)
+        except LabError as exc:
+            raise StudioError(str(exc)) from exc
+        tfvars = self._tfvars(dep).decode()
+        lines = [line for line in tfvars.splitlines(keepends=True) if not re.match(rf"\s*{ALLOWED_IPS_VAR}\s*=", line)]
+        text = "".join(lines)
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += allowed_ips_tfvars(cidrs) if cidrs else ""
+        self.storage.put(
+            f"{self._blob_prefix(dep)}/terraform.tfvars.enc",
+            crypto.encrypt(self._dek(dep), text.encode(), f"tfvars:{deployment_id}"),
+        )
+        return cidrs
+
+    def firewall(self, deployment_id: str, on_line: LineCallback | None = None) -> str:
+        """Apply the lab's allowed IPs (set_allowed_ips) to its firewall, and only that. Returns the status."""
+        dep = self._get(deployment_id)
+        self._check_can_run(dep, "firewall")
+        self._preflight(deployment_id)
+        env = build_env(self.settings, self._aws_env())
+        with self._session(dep, "firewall") as sess:
+            return self._firewall(dep, sess, env, on_line)
+
+    def _firewall(self, dep: Row, sess: _Session, env: dict[str, str], on_line: LineCallback | None) -> str:
+        deployment_id = dep["id"]
+        # A failed update leaves the lab as it was (running, reachable as before): it stays active, with the error.
+        sess.status = "active"
+        self.db.update_deployment(deployment_id, status="updating", last_error=None)
+        assert sess.log is not None
+        with _PREPARE_LOCK:
+            self._restore_workdir(dep, sess.workdir)
+            project = self._project_dir(sess.workdir)
+            tfvars = self._tfvars(dep)
+            _write_private(project / "terraform.tfvars", tfvars)
+            self._write_allowed_ips(project, tfvars.decode(), sess.log)
+            rc = run_terraform(self.settings, ["init", "-no-color"], project, env, sess.log, on_line)
+        if rc == 0:
+            rc = run_terraform(self.settings, ["apply", "-auto-approve", "-no-color", f"-target={FIREWALL_TARGET}"],
+                               project, env, sess.log, on_line)
+        if rc != 0:
+            sess.error = (f"the firewall was not updated (terraform exited with code {rc}): the lab runs as before; "
+                          "see the log, then change the allowed IPs again")
+        return "active"
+
     # --- Kubernetes Jobs (EP_STUDIO_RUNNER=kubernetes, see kube.py) -----------
 
     def keys_for_job(self, deployment_id: str) -> JobKeys:
@@ -750,9 +820,7 @@ class Engine:
         if not self.db.try_lock(deployment_id, job=job_name):
             raise StudioError(f"deployment {deployment_id} is busy (another operation is running)")
         run_id = self.db.start_run(deployment_id, action, self.actor)
-        self.db.update_deployment(
-            deployment_id, status="applying" if action == "apply" else "destroying", last_error=None
-        )
+        self.db.update_deployment(deployment_id, status=RUNNING_STATUS[action], last_error=None)
         return run_id
 
     def abort_job(self, deployment_id: str, run_id: int, error: str, status: str = "interrupted") -> None:
@@ -782,6 +850,8 @@ class Engine:
         with self._job_session(dep, run_id) as sess:
             if run["action"] == "apply":
                 return self._apply(dep, sess, env, None)
+            if run["action"] == "firewall":
+                return self._firewall(dep, sess, env, None)
             return self._destroy(dep, sess, env, None)
 
     @contextmanager
