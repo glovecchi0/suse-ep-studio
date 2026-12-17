@@ -20,11 +20,15 @@
     var runLabel = box.querySelector("[data-run]");
     var elapsed = box.querySelector("[data-elapsed]");
     var follow = box.querySelector("[data-follow]");
-    var started = Date.now();
-    var timer = setInterval(function () {
-      var s = Math.floor((Date.now() - started) / 1000);
+    // The timer counts from the start of the run (sent by the server), not from when the page was
+    // opened; once the run is over it shows how long it took.
+    var started = null;
+    function showElapsed(until) {
+      if (started === null) return;
+      var s = Math.max(0, Math.floor((until - started) / 1000));
       elapsed.textContent = Math.floor(s / 60) + "m " + (s % 60) + "s";
-    }, 1000);
+    }
+    var timer = setInterval(function () { showElapsed(Date.now()); }, 1000);
 
     function setState(text, cls) {
       state.textContent = text;
@@ -36,6 +40,8 @@
     source.addEventListener("run", function (e) {
       var info = JSON.parse(e.data);
       runLabel.textContent = "· run #" + info.run + " (" + info.action + ")";
+      started = Date.parse(info.started_at) || Date.now();
+      showElapsed(Date.now());
       setState("running", "busy");
     });
 
@@ -52,6 +58,8 @@
       clearInterval(timer);
       var info = {};
       try { info = JSON.parse(e.data); } catch (err) { /* "no run found" */ }
+      if (info.started_at) started = Date.parse(info.started_at);
+      if (info.finished_at) showElapsed(Date.parse(info.finished_at));
       var ok = info.run_status === "succeeded";
       setState(info.status || "finished", ok ? "ok" : "bad");
       step.textContent = ok

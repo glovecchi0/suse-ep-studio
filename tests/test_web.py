@@ -1,4 +1,5 @@
 import dataclasses
+import json
 from pathlib import Path
 
 import pytest
@@ -89,8 +90,16 @@ def test_full_lifecycle_with_log_stream(client):
         body = "".join(s.iter_text())
     assert "event: run" in body
     assert "Apply complete!" in body
-    assert 'event: end\ndata: {"run_status": "succeeded", "status": "active"}' in body
+    assert 'event: end\ndata: {"run_status": "succeeded", "status": "active"' in body
     _wait(client)
+
+    # The page's timer counts from the run's own times, not from when the page was opened.
+    run = client.get(f"/api/deployments/{dep_id}").json()["runs"][0]
+    events = {e.split("\n")[0]: json.loads(e.split("data: ", 1)[1]) for e in body.split("\n\n")
+              if e.startswith("event: ")}
+    assert events["event: run"]["started_at"] == run["started_at"]
+    assert events["event: end"]["started_at"] == run["started_at"]
+    assert events["event: end"]["finished_at"] == run["finished_at"] is not None
 
     dep = client.get(f"/api/deployments/{dep_id}").json()
     assert dep["status"] == "active" and dep["name"] == "demo"

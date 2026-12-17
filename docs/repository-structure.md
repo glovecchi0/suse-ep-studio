@@ -109,7 +109,7 @@ Full pages extend `base.html` (top bar, navigation, CSS/JS includes). Files star
 
 | File | Role |
 |---|---|
-| `app.js` | The only custom JavaScript: connects each log viewer to its SSE stream (live lines, current step, elapsed time, final status), copy buttons, and showing 4xx messages from HTMX actions. |
+| `app.js` | The only custom JavaScript: connects each log viewer to its SSE stream (live lines, current step, time since the run started, final status), copy buttons, and showing 4xx messages from HTMX actions. |
 | `style.css` | Small additions on top of Pico CSS: SUSE green, status badges, notices, log box. |
 
 htmx and Pico CSS themselves are loaded from the jsDelivr CDN (see `base.html`).

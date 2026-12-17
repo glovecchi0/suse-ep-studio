@@ -525,7 +525,9 @@ def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
                 continue
             if run_id is None:
                 run_id = run["id"]
-                yield _sse(json.dumps({"run": run_id, "action": run["action"]}), event="run")
+                # started_at lets the page count from the start of the run, not from when it was opened.
+                yield _sse(json.dumps({"run": run_id, "action": run["action"],
+                                       "started_at": run["started_at"]}), event="run")
 
             live = settings.live_logs_dir / f"{dep_id}-{run_id}.log"
             if run["status"] == "running":
@@ -555,7 +557,9 @@ def _log_events(settings: Settings, owner: str, dep_id: str, run_id: int | None,
             for line in (pending + rest).decode(errors="replace").split("\n"):
                 if line:
                     yield _sse(line)
-            yield _sse(json.dumps({"run_status": run["status"], "status": engine.get(dep_id)["status"]}), event="end")
+            yield _sse(json.dumps({"run_status": run["status"], "status": engine.get(dep_id)["status"],
+                                   "started_at": run["started_at"], "finished_at": run["finished_at"]}),
+                       event="end")
             return
     finally:
         engine.close()
